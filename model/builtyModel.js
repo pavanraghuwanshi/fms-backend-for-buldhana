@@ -338,6 +338,19 @@ const builtySchema = new mongoose.Schema(
     vehicleExpenseAmount: {
       type: Number,
     },
+    driverAdvanceType: {
+      type: String,
+      enum: ["office", "party"],
+      default: "office",
+    },
+    officeAdvance: {
+      type: Number,
+      default: 0,
+    },
+    partyAdvance: {
+      type: Number,
+      default: 0,
+    },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,
     },

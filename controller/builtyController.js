@@ -191,6 +191,38 @@ const applyHierarchy = (req, payload) => {
   return payload;
 };
 
+const normalizeDriverAdvanceFields = (input = {}, existing = null) => {
+  const toFiniteNumber = (val) => {
+    if (val === undefined || val === null || val === "") return undefined;
+    const num = Number(val);
+    return Number.isFinite(num) ? num : undefined;
+  };
+
+  const rawType = input.driverAdvanceType !== undefined
+    ? input.driverAdvanceType
+    : existing?.driverAdvanceType;
+  const driverAdvanceType = rawType === "party" ? "party" : "office";
+
+  const amountFromVehicleExpense = toFiniteNumber(input.vehicleExpenseAmount);
+  const amountFromSelectedField = driverAdvanceType === "party"
+    ? toFiniteNumber(input.partyAdvance)
+    : toFiniteNumber(input.officeAdvance);
+  const amountFromExisting = toFiniteNumber(existing?.vehicleExpenseAmount);
+
+  const vehicleExpenseAmount =
+    amountFromVehicleExpense ??
+    amountFromSelectedField ??
+    amountFromExisting ??
+    0;
+
+  return {
+    driverAdvanceType,
+    vehicleExpenseAmount,
+    officeAdvance: driverAdvanceType === "office" ? vehicleExpenseAmount : 0,
+    partyAdvance: driverAdvanceType === "party" ? vehicleExpenseAmount : 0,
+  };
+};
+
 exports.createBuilty = async (req, res) => {
   try {
     if (!["superadmin", "user", "worker"].includes(req.user.role)) {
@@ -324,6 +356,8 @@ exports.createBuilty = async (req, res) => {
     if (payload["RECEIVED BHADA PAYMENT MODE"] !== undefined) {
       payload.receivedBhadaPaymentMode = payload["RECEIVED BHADA PAYMENT MODE"];
     }
+
+    Object.assign(payload, normalizeDriverAdvanceFields(payload));
 
     const builty = await Builty.create(payload);
 
@@ -759,8 +793,13 @@ exports.updateBuilty = async (req, res) => {
       payload.grossVehicleWeight = Number(payload.grossVehicleWeight);
     }
 
-    if (payload.vehicleExpenseAmount !== undefined && payload.vehicleExpenseAmount !== "") {
-      payload.vehicleExpenseAmount = Number(payload.vehicleExpenseAmount);
+    if (
+      payload.driverAdvanceType !== undefined ||
+      payload.vehicleExpenseAmount !== undefined ||
+      payload.officeAdvance !== undefined ||
+      payload.partyAdvance !== undefined
+    ) {
+      Object.assign(payload, normalizeDriverAdvanceFields(payload, builty));
     }
 
     if (payload.driverCommissionPercentage !== undefined && payload.driverCommissionPercentage !== "") {
@@ -1172,6 +1211,10 @@ exports.dispatchBuilty = async (req, res) => {
       advanceBhadaPaymentMode,
       receivedBhadaPaymentMode,
       driverBhatta,
+      driverAdvanceType,
+      officeAdvance,
+      partyAdvance,
+      vehicleExpenseAmount,
     } = req.body;
 
     if (loadingEmptyWeight === undefined || loadingLoadedWeight === undefined) {
@@ -1284,6 +1327,23 @@ exports.dispatchBuilty = async (req, res) => {
       builty.driverBhatta = driverBhatta === null ? null : Number(driverBhatta);
     }
 
+    const hasAdvanceFields =
+      driverAdvanceType !== undefined ||
+      vehicleExpenseAmount !== undefined ||
+      officeAdvance !== undefined ||
+      partyAdvance !== undefined;
+
+    if (hasAdvanceFields) {
+      const normalizedAdvance = normalizeDriverAdvanceFields(
+        { driverAdvanceType, vehicleExpenseAmount, officeAdvance, partyAdvance },
+        builty
+      );
+      builty.driverAdvanceType = normalizedAdvance.driverAdvanceType;
+      builty.vehicleExpenseAmount = normalizedAdvance.vehicleExpenseAmount;
+      builty.officeAdvance = normalizedAdvance.officeAdvance;
+      builty.partyAdvance = normalizedAdvance.partyAdvance;
+    }
+
     builty.status = "Dispatched";
 
     const trip = await Trip.findOne({
@@ -1327,8 +1387,8 @@ exports.dispatchBuilty = async (req, res) => {
       trip: trip
     });
     //
-    if (req.body.vehicleExpenseAmount !== undefined) {
-      const newAmount = Number(req.body.vehicleExpenseAmount);
+    if (hasAdvanceFields) {
+      const newAmount = Number(builty.vehicleExpenseAmount);
       const builtyId = req.params.id;
       const tripId = trip ? trip._id : null;
 
