@@ -191,25 +191,31 @@ const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleE
   const vehExp = vehicleExpenseMap.get(idStr) || { totalAmount: 0, count: 0 };
   const ledger = ledgerMap.get(idStr) || { totalDeposits: 0, totalWithdrawals: 0 };
 
-  const officeAdvance = Number(builty.officeAdvance) || 0;
-  const partyAdvance = Number(builty.partyAdvance) || 0;
-  const vehicleExpenseAmount = Number(builty.vehicleExpenseAmount) || 0;
   const ledgerDeposit = Number(ledger.totalDeposits) || 0;
 
-  const advanceFromBuilty = officeAdvance + partyAdvance > 0 ? officeAdvance + partyAdvance : vehicleExpenseAmount;
-  const receivedInAdvance = advanceFromBuilty > 0 ? advanceFromBuilty : ledgerDeposit;
+  // Match TripBuiltyReport.jsx: office advance (vehicleExpenseAmount / officeAdvance / ledger deposit) + party advance (partyAdvance / advanceAmount)
+  const officeAdvance =
+    Number(builty.officeAdvance) ||
+    Number(builty.vehicleExpenseAmount) ||
+    ledgerDeposit ||
+    0;
+  const partyAdvance =
+    Number(builty.partyAdvance) ||
+    Number(builty.advanceAmount) ||
+    0;
+  const receivedInAdvance = officeAdvance + partyAdvance;
 
   const driverBhattaPerDay = Number(builty.driverBhatta) || 0;
   const bhattaDays = calculateBhattaDays(builty, trip);
   const totalBhatta = driverBhattaPerDay * bhattaDays;
 
-  const totalReceived = receivedInAdvance + totalBhatta;
+  const totalGot = receivedInAdvance + totalBhatta;
 
   const driverExpenseTotal = Number(drvExp.totalAmount) || 0;
   const vehicleExpenseTotal = Number(vehExp.totalAmount) || 0;
   const totalSpent = driverExpenseTotal + vehicleExpenseTotal;
 
-  const savedAmount = totalReceived - totalSpent;
+  const savedAmount = totalGot - totalSpent;
   const savingStatus = savedAmount > 0 ? "saved" : savedAmount < 0 ? "overspent" : "settled";
 
   return {
@@ -219,11 +225,13 @@ const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleE
     status: builty.status,
     vehicleNumber: builty.vehicleNumber,
     driver: builty.driverId || null,
+    officeAdvance,
+    partyAdvance,
     receivedInAdvance,
     driverBhattaPerDay,
     bhattaDays,
     totalBhatta,
-    totalGot: totalReceived,
+    totalGot,
     totalSpent,
     savedAmount,
     savingStatus,
@@ -248,11 +256,11 @@ exports.getDriverSavingsPerBuilty = async (req, res) => {
 
     const [allMatchedBuiltys, pagedBuiltys] = await Promise.all([
       Builty.find(query)
-        .select("_id officeAdvance partyAdvance vehicleExpenseAmount driverBhatta dispatchDate completedAt date createdAt")
+        .select("_id officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta dispatchDate completedAt date createdAt")
         .lean(),
       Builty.find(query)
         .select(
-          "_id tpNo date dispatchDate completedAt status vehicleNumber driverId officeAdvance partyAdvance vehicleExpenseAmount driverBhatta createdAt"
+          "_id tpNo date dispatchDate completedAt status vehicleNumber driverId officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta createdAt"
         )
         .populate("driverId", "name contactNumber")
         .sort({ createdAt: -1 })
@@ -325,7 +333,7 @@ exports.getDriverSavingByBuiltyId = async (req, res) => {
 
     const builty = await Builty.findById(id)
       .select(
-        "_id tpNo date dispatchDate completedAt status vehicleNumber driverId supervisorId officeAdvance partyAdvance vehicleExpenseAmount driverBhatta createdAt"
+        "_id tpNo date dispatchDate completedAt status vehicleNumber driverId supervisorId officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta createdAt"
       )
       .populate("driverId", "name contactNumber")
       .lean();
