@@ -2,12 +2,15 @@ const express = require("express");
 const router = express.Router();
 
 const builtyController = require("../controller/builtyController");
+const driverSavingController = require("../controller/driverSavingController");
 const { authenticateToken } = require("../middleware/authMiddleware");
 
 router.post("/", authenticateToken, builtyController.createBuilty);
 router.get("/", authenticateToken, builtyController.getBuiltys);
 router.get("/tp-dropdown", authenticateToken, builtyController.getMiniBuiltysRollWise);
 router.get("/ledger/:id", authenticateToken, builtyController.getLedgerBuiltyById);
+router.get("/driver-savings", authenticateToken, driverSavingController.getDriverSavingsPerBuilty);
+router.get("/driver-savings/:id", authenticateToken, driverSavingController.getDriverSavingByBuiltyId);
 
 
 router.get("/driver/list", authenticateToken, builtyController.getDriverBuiltys);
