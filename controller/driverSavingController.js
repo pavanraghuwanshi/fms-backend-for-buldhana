@@ -40,6 +40,86 @@ const calculateBhattaDays = (builty, trip) => {
 };
 
 /**
+ * Computes despatchBhada, shortagePenalty, and unloadedBhada matching TripBuiltyReport.jsx.
+ */
+const calculateLegBhada = (builty) => {
+  const rateType = builty.transportRateType || "";
+  const isPerTon =
+    rateType === "per_ton" ||
+    rateType === "per_metric_ton" ||
+    rateType === "ton" ||
+    rateType === "mt";
+  const divisor = isPerTon ? 1000 : 100;
+  const rateNum = Number(builty.transportRateAmount || builty.freightRate || 0);
+
+  const rawGrossKG = Number(
+    builty.loadingLoadedWeight ||
+      (builty.grossWeight && builty.grossWeight < 100 ? builty.grossWeight * 1000 : builty.grossWeight) ||
+      0
+  );
+  const rawTareKG = Number(
+    builty.loadingEmptyWeight ||
+      (builty.tareWeight && builty.tareWeight < 100 ? builty.tareWeight * 1000 : builty.tareWeight) ||
+      0
+  );
+  const bagW =
+    builty.totalBagWeight !== undefined && builty.totalBagWeight !== null
+      ? Number(builty.totalBagWeight)
+      : (builty.products || []).reduce(
+          (sum, p) =>
+            sum + ((Number(p.bagWeight) || Number(builty.bagWeight) || 0) * (Number(p.totalBags) || 0)) / 1000,
+          0
+        );
+
+  let despatchNetKG = 0;
+  if (builty.loadingMaterialWeight !== undefined && builty.loadingMaterialWeight !== null && builty.loadingMaterialWeight !== "") {
+    despatchNetKG = Number(builty.loadingMaterialWeight);
+  } else if (rawGrossKG > 0 && rawTareKG > 0) {
+    despatchNetKG = Math.max(0, rawGrossKG - rawTareKG - bagW);
+  } else {
+    despatchNetKG = rawGrossKG;
+  }
+
+  const despatchNet = despatchNetKG / divisor;
+
+  const rawDelLoaded = Number(builty.deliveryLoadedWeight || 0);
+  const rawDelEmpty = Number(builty.deliveryEmptyWeight || 0);
+  const correctedDelGrossKG = Math.max(rawDelLoaded, rawDelEmpty);
+  const correctedDelTareKG =
+    rawDelLoaded > 0 && rawDelEmpty > 0 ? Math.min(rawDelLoaded, rawDelEmpty) : rawDelEmpty;
+
+  let deliveryNetKG = 0;
+  if (builty.deliveryMaterialWeight !== undefined && builty.deliveryMaterialWeight !== null && builty.deliveryMaterialWeight !== "") {
+    deliveryNetKG = Math.abs(Number(builty.deliveryMaterialWeight));
+  } else if (correctedDelGrossKG > 0 && correctedDelTareKG > 0) {
+    deliveryNetKG = Math.max(0, correctedDelGrossKG - correctedDelTareKG - bagW);
+  } else if (rawDelLoaded > 0) {
+    deliveryNetKG = rawDelLoaded;
+  } else {
+    deliveryNetKG = despatchNetKG;
+  }
+
+  const deliveryNet = deliveryNetKG / divisor;
+  const actualLoss = Math.max(0, despatchNet - deliveryNet);
+  const rawDiscount = Number(builty.discountWeight || builty.discountAmount || 0);
+  const shortAllow = rawDiscount >= 1 ? rawDiscount / divisor : rawDiscount;
+  const shortWt = Math.max(0, actualLoss - shortAllow);
+
+  const greenRate = Number(builty.shortageDeductionRate || 0);
+  let shortagePenalty = 0;
+  if (builty.paymentCutAmount && Number(builty.paymentCutAmount) > 0) {
+    shortagePenalty = Number(builty.paymentCutAmount);
+  } else if (shortWt > 0 && greenRate > 0) {
+    shortagePenalty = shortWt * greenRate;
+  }
+
+  const despatchBhada = builty.fareAmount || (rateNum && despatchNet ? rateNum * despatchNet : 0);
+  const unloadedBhada = Math.max(0, despatchBhada - shortagePenalty);
+
+  return { despatchBhada, shortagePenalty, unloadedBhada };
+};
+
+/**
  * Builds role-scoped MongoDB query for builty savings endpoints.
  */
 const buildBuiltySavingsQuery = (req) => {
@@ -106,7 +186,7 @@ const fetchAggregatedBuiltyFinancials = async (builtyIds) => {
     return {
       tripMap: new Map(),
       driverExpenseMap: new Map(),
-      vehicleExpenseMap: new Map(),
+      vehicleExpenseListMap: new Map(),
       ledgerMap: new Map(),
     };
   }
@@ -126,24 +206,13 @@ const fetchAggregatedBuiltyFinancials = async (builtyIds) => {
         $group: {
           _id: "$builtyId",
           totalAmount: { $sum: "$amount" },
-          cashAmount: {
-            $sum: { $cond: [{ $eq: ["$paymentMode", "cash"] }, "$amount", 0] },
-          },
-          count: { $sum: 1 },
         },
       },
     ]),
 
-    Vehicleexpense.aggregate([
-      { $match: { builtyId: { $in: objectIds } } },
-      {
-        $group: {
-          _id: "$builtyId",
-          totalAmount: { $sum: "$amount" },
-          count: { $sum: 1 },
-        },
-      },
-    ]),
+    Vehicleexpense.find({ builtyId: { $in: objectIds } })
+      .select("builtyId amount expenseType description")
+      .lean(),
 
     WalletLedger.aggregate([
       { $match: { builtyId: { $in: objectIds } } },
@@ -152,9 +221,6 @@ const fetchAggregatedBuiltyFinancials = async (builtyIds) => {
           _id: "$builtyId",
           totalDeposits: {
             $sum: { $cond: [{ $eq: ["$type", "DEPOSIT"] }, "$amount", 0] },
-          },
-          totalWithdrawals: {
-            $sum: { $cond: [{ $eq: ["$type", "WITHDRAW"] }, { $abs: "$amount" }, 0] },
           },
         },
       },
@@ -171,29 +237,86 @@ const fetchAggregatedBuiltyFinancials = async (builtyIds) => {
     }
   }
 
-  const toMap = (rows) => new Map(rows.map((r) => [r._id.toString(), r]));
+  const driverExpenseMap = new Map(driverExpenses.map((r) => [r._id.toString(), r.totalAmount || 0]));
+  const ledgerMap = new Map(ledgerEntries.map((r) => [r._id.toString(), r.totalDeposits || 0]));
+
+  const vehicleExpenseListMap = new Map();
+  for (const ve of vehicleExpenses) {
+    if (!ve.builtyId) continue;
+    const key = ve.builtyId.toString();
+    if (!vehicleExpenseListMap.has(key)) vehicleExpenseListMap.set(key, []);
+    vehicleExpenseListMap.get(key).push(ve);
+  }
 
   return {
     tripMap,
-    driverExpenseMap: toMap(driverExpenses),
-    vehicleExpenseMap: toMap(vehicleExpenses),
-    ledgerMap: toMap(ledgerEntries),
+    driverExpenseMap,
+    vehicleExpenseListMap,
+    ledgerMap,
   };
 };
 
 /**
- * Computes the driver saving breakdown for a single builty document.
+ * Computes total spent for a builty matching TripBuiltyReport.jsx (avoiding double-counting auto-created kata/loading expenses).
  */
-const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleExpenseMap, ledgerMap }) => {
+const calculateBuiltySpent = (builty, driverExpenseTotal, vehicleExpenses) => {
+  let loadKata = Number(builty.loadKataCharge || 0);
+  let loadingVarai = Number(builty.loadingCharge || 0);
+  let unloadKata = Number(builty.unLoadKataCharge || 0);
+  let unloadingVarai = Number(builty.unLoadingCharge || 0);
+  let otherVehicleExpenses = 0;
+
+  for (const item of vehicleExpenses) {
+    const amt = Math.abs(Number(item.amount || 0));
+    if (!amt || Number.isNaN(amt)) continue;
+
+    const lowerType = (item.expenseType || "").toLowerCase();
+    const desc = (item.description || "").toLowerCase();
+    const isAutoExpense = desc.includes("auto expense") || desc.includes("from builty");
+
+    const isLoadKata =
+      lowerType === "loadkata" ||
+      lowerType === "load kata charge" ||
+      (lowerType.includes("load") && lowerType.includes("kata") && !lowerType.includes("unload"));
+    const isLoadingVarai =
+      lowerType === "loadingvarai" ||
+      lowerType === "loading charge" ||
+      (lowerType.includes("loading") && !lowerType.includes("unloading") && !lowerType.includes("kata"));
+    const isUnloadKata =
+      lowerType === "unloadkata" ||
+      lowerType === "unloading kata charge" ||
+      (lowerType.includes("unload") && lowerType.includes("kata"));
+    const isUnloadingVarai =
+      lowerType === "unloadingvarai" ||
+      lowerType === "unloading charge" ||
+      (lowerType.includes("unloading") && !lowerType.includes("kata"));
+
+    if (isLoadKata) {
+      if (!isAutoExpense) loadKata += amt;
+    } else if (isLoadingVarai) {
+      if (!isAutoExpense) loadingVarai += amt;
+    } else if (isUnloadKata) {
+      if (!isAutoExpense) unloadKata += amt;
+    } else if (isUnloadingVarai) {
+      if (!isAutoExpense) unloadingVarai += amt;
+    } else {
+      otherVehicleExpenses += amt;
+    }
+  }
+
+  return loadKata + loadingVarai + unloadKata + unloadingVarai + otherVehicleExpenses + driverExpenseTotal;
+};
+
+/**
+ * Computes the driver saving breakdown for a single builty document matching TripBuiltyReport.jsx.
+ */
+const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleExpenseListMap, ledgerMap }) => {
   const idStr = builty._id.toString();
   const trip = tripMap.get(idStr) || null;
-  const drvExp = driverExpenseMap.get(idStr) || { totalAmount: 0, cashAmount: 0, count: 0 };
-  const vehExp = vehicleExpenseMap.get(idStr) || { totalAmount: 0, count: 0 };
-  const ledger = ledgerMap.get(idStr) || { totalDeposits: 0, totalWithdrawals: 0 };
+  const driverExpenseTotal = Number(driverExpenseMap.get(idStr) || 0);
+  const vehicleExpenses = vehicleExpenseListMap.get(idStr) || [];
+  const ledgerDeposit = Number(ledgerMap.get(idStr) || 0);
 
-  const ledgerDeposit = Number(ledger.totalDeposits) || 0;
-
-  // Match TripBuiltyReport.jsx: office advance (vehicleExpenseAmount / officeAdvance / ledger deposit) + party advance (partyAdvance / advanceAmount)
   const officeAdvance =
     Number(builty.officeAdvance) ||
     Number(builty.vehicleExpenseAmount) ||
@@ -205,21 +328,32 @@ const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleE
     0;
   const receivedInAdvance = officeAdvance + partyAdvance;
 
-  const driverBhattaPerDay = Number(builty.driverBhatta) || 0;
+  const driverBhattaPerDay = Number(builty.driverBhatta || 0);
+  const helperPerDay = Number(builty.helperAmount || 0);
   const bhattaDays = calculateBhattaDays(builty, trip);
   const totalBhatta = driverBhattaPerDay * bhattaDays;
+  const totalHelper = helperPerDay * bhattaDays;
 
+  const { unloadedBhada, shortagePenalty } = calculateLegBhada(builty);
+  const commPct = Number(builty.driverCommissionPercentage || 0);
+  const driverCommission =
+    builty.driverCommissionType === "percentage" && commPct > 0
+      ? Math.round((unloadedBhada * commPct) / 100)
+      : Number(builty.driverCommissionAmount || 0);
+
+  const totalSpent = calculateBuiltySpent(builty, driverExpenseTotal, vehicleExpenses);
   const totalGot = receivedInAdvance + totalBhatta;
-
-  const driverExpenseTotal = Number(drvExp.totalAmount) || 0;
-  const vehicleExpenseTotal = Number(vehExp.totalAmount) || 0;
-  const totalSpent = driverExpenseTotal + vehicleExpenseTotal;
-
   const savedAmount = totalGot - totalSpent;
   const savingStatus = savedAmount > 0 ? "saved" : savedAmount < 0 ? "overspent" : "settled";
 
+  // TripBuiltyReport.jsx settlement balance
+  const totalDriverClaim = totalSpent + totalBhatta + totalHelper + driverCommission;
+  const driverNetBalance = totalDriverClaim - receivedInAdvance - shortagePenalty;
+
   return {
     builtyId: builty._id,
+    tripId: trip?._id || null,
+    uniqueTripId: trip?.tripId || null,
     tpNo: builty.tpNo,
     date: builty.date,
     status: builty.status,
@@ -231,12 +365,60 @@ const computeBuiltySavingRecord = (builty, { tripMap, driverExpenseMap, vehicleE
     driverBhattaPerDay,
     bhattaDays,
     totalBhatta,
+    helperPerDay,
+    totalHelper,
+    driverCommission,
     totalGot,
     totalSpent,
     savedAmount,
     savingStatus,
+    totalDriverClaim,
+    driverNetBalance,
   };
 };
+
+const BUILTY_SELECT_FIELDS = [
+  "_id",
+  "tpNo",
+  "date",
+  "dispatchDate",
+  "completedAt",
+  "status",
+  "vehicleNumber",
+  "driverId",
+  "supervisorId",
+  "officeAdvance",
+  "partyAdvance",
+  "advanceAmount",
+  "vehicleExpenseAmount",
+  "driverBhatta",
+  "helperAmount",
+  "driverCommissionType",
+  "driverCommissionPercentage",
+  "driverCommissionAmount",
+  "loadKataCharge",
+  "loadingCharge",
+  "unLoadKataCharge",
+  "unLoadingCharge",
+  "transportRateAmount",
+  "transportRateType",
+  "freightRate",
+  "fareAmount",
+  "loadingLoadedWeight",
+  "loadingEmptyWeight",
+  "loadingMaterialWeight",
+  "grossWeight",
+  "tareWeight",
+  "deliveryLoadedWeight",
+  "deliveryEmptyWeight",
+  "deliveryMaterialWeight",
+  "discountWeight",
+  "shortageDeductionRate",
+  "paymentCutAmount",
+  "bagWeight",
+  "products",
+  "createdAt",
+].join(" ");
 
 /**
  * GET /api/builty/driver-savings
@@ -255,13 +437,9 @@ exports.getDriverSavingsPerBuilty = async (req, res) => {
     const query = buildBuiltySavingsQuery(req);
 
     const [allMatchedBuiltys, pagedBuiltys] = await Promise.all([
+      Builty.find(query).select(BUILTY_SELECT_FIELDS).lean(),
       Builty.find(query)
-        .select("_id officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta dispatchDate completedAt date createdAt")
-        .lean(),
-      Builty.find(query)
-        .select(
-          "_id tpNo date dispatchDate completedAt status vehicleNumber driverId officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta createdAt"
-        )
+        .select(BUILTY_SELECT_FIELDS)
         .populate("driverId", "name contactNumber")
         .sort({ createdAt: -1 })
         .skip(skip)
@@ -272,25 +450,42 @@ exports.getDriverSavingsPerBuilty = async (req, res) => {
     const allIds = allMatchedBuiltys.map((b) => b._id);
     const financials = await fetchAggregatedBuiltyFinancials(allIds);
 
+    // Deduplicate trip-level bhatta & helper in summary when multiple builtys share a trip
+    const seenTripIds = new Set();
     const summary = allMatchedBuiltys.reduce(
       (acc, builty) => {
         const record = computeBuiltySavingRecord(builty, financials);
+        const tripKey = record.tripId ? record.tripId.toString() : `builty:${record.builtyId.toString()}`;
+        const isNewTrip = !seenTripIds.has(tripKey);
+        if (isNewTrip) seenTripIds.add(tripKey);
+
         acc.totalReceivedInAdvance += record.receivedInAdvance;
-        acc.totalBhatta += record.totalBhatta;
-        acc.totalGot += record.totalGot;
+        if (isNewTrip) {
+          acc.totalBhatta += record.totalBhatta;
+          acc.totalHelper += record.totalHelper;
+        }
+        acc.totalDriverCommission += record.driverCommission;
         acc.totalSpent += record.totalSpent;
-        acc.totalSaved += record.savedAmount;
         return acc;
       },
       {
         totalBuiltys: allMatchedBuiltys.length,
         totalReceivedInAdvance: 0,
         totalBhatta: 0,
+        totalHelper: 0,
+        totalDriverCommission: 0,
         totalGot: 0,
         totalSpent: 0,
         totalSaved: 0,
+        totalDriverClaim: 0,
+        driverNetBalance: 0,
       }
     );
+    summary.totalGot = summary.totalReceivedInAdvance + summary.totalBhatta;
+    summary.totalSaved = summary.totalGot - summary.totalSpent;
+    summary.totalDriverClaim =
+      summary.totalSpent + summary.totalBhatta + summary.totalHelper + summary.totalDriverCommission;
+    summary.driverNetBalance = summary.totalDriverClaim - summary.totalReceivedInAdvance;
     summary.savingStatus =
       summary.totalSaved > 0 ? "saved" : summary.totalSaved < 0 ? "overspent" : "settled";
 
@@ -332,9 +527,7 @@ exports.getDriverSavingByBuiltyId = async (req, res) => {
     }
 
     const builty = await Builty.findById(id)
-      .select(
-        "_id tpNo date dispatchDate completedAt status vehicleNumber driverId supervisorId officeAdvance partyAdvance advanceAmount vehicleExpenseAmount driverBhatta createdAt"
-      )
+      .select(BUILTY_SELECT_FIELDS)
       .populate("driverId", "name contactNumber")
       .lean();
 
