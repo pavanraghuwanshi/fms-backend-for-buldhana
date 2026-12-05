@@ -12,6 +12,10 @@ const {
   notifySupervisorBuiltyCancelled,
   checkSupervisorNotificationPermission,
 } = require('../services/notificationService')
+const {
+  CONSIGNMENT_STAGES,
+  sendConsignmentLifecycleNotification,
+} = require('../services/whatsappService')
 const { logAction } = require('../utils/logger')
 const { recordAssignment } = require('../utils/helperFunctions')
 const Trip = require('../model/tripModel')
@@ -478,6 +482,26 @@ exports.createBuilty = async (req, res) => {
         console.error('Async worker builty notification error:', err)
       })
     }
+
+    // WhatsApp Consignment Lifecycle: Stage 1 (Booking Created) & Stage 2 (Vehicle & Driver Assigned)
+    ;(async () => {
+      await sendConsignmentLifecycleNotification({
+        stage: CONSIGNMENT_STAGES.BOOKING_CREATED,
+        builty,
+      })
+      if (builty.driverId || builty.vehicleNumber) {
+        const assignedDriver = builty.driverId
+          ? await Driver.findById(builty.driverId).select('name contactNumber')
+          : null
+        await sendConsignmentLifecycleNotification({
+          stage: CONSIGNMENT_STAGES.VEHICLE_DRIVER_ASSIGNED,
+          builty,
+          driver: assignedDriver,
+        })
+      }
+    })().catch((err) => {
+      console.error('Async WhatsApp createBuilty notification error:', err)
+    })
     try {
       await logAction({
         userId: req.user?._id || req.user?.id,
@@ -1147,6 +1171,27 @@ exports.updateBuilty = async (req, res) => {
       }
     }
 
+    // WhatsApp Consignment Lifecycle: Stage 2 when driver/vehicle is newly assigned or changed
+    if (
+      (payload.driverId && String(builty.driverId || '') !== String(payload.driverId)) ||
+      (payload.vehicleNumber &&
+        String(builty.vehicleNumber || '').toUpperCase() !==
+          String(payload.vehicleNumber).toUpperCase())
+    ) {
+      ;(async () => {
+        const assignedDriver = targetDriverId
+          ? await Driver.findById(targetDriverId).select('name contactNumber')
+          : null
+        await sendConsignmentLifecycleNotification({
+          stage: CONSIGNMENT_STAGES.VEHICLE_DRIVER_ASSIGNED,
+          builty: updatedBuilty,
+          driver: assignedDriver,
+        })
+      })().catch((err) => {
+        console.error('Async WhatsApp updateBuilty assignment notification error:', err)
+      })
+    }
+
     if (req.user.role === 'worker') {
       notifySupervisorBuiltyCreatedByWorker(
         targetSupervisorId,
@@ -1411,6 +1456,25 @@ exports.dispatchBuilty = async (req, res) => {
       })
     }
 
+    // WhatsApp Consignment Lifecycle: Stage 3 (Loading Completed) & Stage 4 (Dispatched)
+    ;(async () => {
+      const assignedDriver = updatedBuilty.driverId
+        ? await Driver.findById(updatedBuilty.driverId).select('name contactNumber')
+        : null
+      await sendConsignmentLifecycleNotification({
+        stage: CONSIGNMENT_STAGES.LOADING_COMPLETED,
+        builty: updatedBuilty,
+        driver: assignedDriver,
+      })
+      await sendConsignmentLifecycleNotification({
+        stage: CONSIGNMENT_STAGES.DISPATCHED,
+        builty: updatedBuilty,
+        driver: assignedDriver,
+      })
+    })().catch((err) => {
+      console.error('Async WhatsApp dispatchBuilty notification error:', err)
+    })
+
     await syncBuiltyAutoExpenses({
       builty,
       body: req.body,
@@ -1575,6 +1639,20 @@ exports.completeBuilty = async (req, res) => {
         console.error('Async supervisor complete notification error:', err)
       })
     }
+
+    // WhatsApp Consignment Lifecycle: Stage 8 (Unloading Completed) & Stage 9 (Delivered)
+    ;(async () => {
+      await sendConsignmentLifecycleNotification({
+        stage: CONSIGNMENT_STAGES.UNLOADING_COMPLETED,
+        builty: updatedBuilty,
+      })
+      await sendConsignmentLifecycleNotification({
+        stage: CONSIGNMENT_STAGES.DELIVERED,
+        builty: updatedBuilty,
+      })
+    })().catch((err) => {
+      console.error('Async WhatsApp completeBuilty notification error:', err)
+    })
 
     await syncBuiltyAutoExpenses({
       builty,

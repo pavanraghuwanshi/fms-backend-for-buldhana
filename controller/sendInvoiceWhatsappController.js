@@ -1,6 +1,17 @@
 const uploadWhatsappPdf = require("../utils/uploadWhatsappPdf");
 const sendWhatsappPdfByMediaId = require("../utils/sendWhatsappPdfByMediaId");
 const { logAction } = require("../utils/logger");
+const {
+  resolveWhatsAppConfig,
+  uploadMedia,
+  sendDocumentByMediaId,
+} = require("../services/whatsappService");
+
+const ROLE_TYPE_TO_MODEL = {
+  school: "School",
+  branch: "Branch",
+  branchGroup: "BranchGroup",
+};
 
 exports.sendInvoiceWhatsapp = async (req, res) => {
   try {
@@ -18,23 +29,44 @@ exports.sendInvoiceWhatsapp = async (req, res) => {
 
     const fileName = `${tpNo || "builty-invoice"}.pdf`;
 
-    const mediaId = await uploadWhatsappPdf(req.file.buffer, fileName);
+    const supervisorId =
+      req.user.role === "user" ? req.user.id : req.user.supervisor || req.body.supervisorId;
+    const supervisorModel =
+      ROLE_TYPE_TO_MODEL[req.user.roleType] || req.body.supervisorModel || null;
+    const config = await resolveWhatsAppConfig({ supervisorId, supervisorModel });
 
-    console.log(mediaId,";;;;;;;;;;;;;;;;;;")
+    if (!config || config.disabled) {
+      return res.status(400).json({
+        message: config?.disabled
+          ? "WhatsApp notifications are disabled for this account"
+          : "WhatsApp credentials are not configured for this account",
+      });
+    }
+
+    const mediaId = await uploadMedia({
+      buffer: req.file.buffer,
+      fileName,
+      mimeType: "application/pdf",
+      config,
+    });
 
     if (consignerMobile) {
-      await sendWhatsappPdfByMediaId({
-        mobile: consignerMobile,
+      await sendDocumentByMediaId({
+        to: consignerMobile,
         mediaId,
         fileName,
+        caption: "Your TP/Builty invoice",
+        config,
       });
     }
 
     if (consigneeMobile) {
-      await sendWhatsappPdfByMediaId({
-        mobile: consigneeMobile,
+      await sendDocumentByMediaId({
+        to: consigneeMobile,
         mediaId,
         fileName,
+        caption: "Your TP/Builty invoice",
+        config,
       });
     }
 

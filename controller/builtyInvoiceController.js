@@ -3,6 +3,10 @@ const BuiltyInvoice = require("../model/builtyInvoiceModel");
 const fs = require("fs");
 const path = require("path");
 const { logAction } = require("../utils/logger");
+const {
+  CONSIGNMENT_STAGES,
+  sendConsignmentLifecycleNotification,
+} = require("../services/whatsappService");
 
 exports.createOrReplaceBuiltyInvoice = async (req, res) => {
   try {
@@ -168,6 +172,17 @@ exports.createOrReplaceBuiltyInvoice = async (req, res) => {
     builty.invoiceId = invoice._id;
     builty.paymentStatus = builtyPaymentStatus;
     await builty.save();
+
+    // WhatsApp Consignment Lifecycle: Stage 5 (Bilty / LR Generated with PDF)
+    sendConsignmentLifecycleNotification({
+      stage: CONSIGNMENT_STAGES.BILTY_LR_GENERATED,
+      builty,
+      pdfBuffer: req.file.buffer,
+      pdfFileName: `${builty.tpNo || "builty-invoice"}.pdf`,
+      extra: { lrNumber: invoice.invoiceNo || builty.tpNo },
+    }).catch((err) => {
+      console.error("Async WhatsApp Bilty/LR notification error:", err);
+    });
 
     try {
       await logAction({
