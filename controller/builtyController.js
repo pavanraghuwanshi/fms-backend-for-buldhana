@@ -1,44 +1,52 @@
-const mongoose = require("mongoose");
-const Builty = require("../model/builtyModel");
-const BuiltyCounter = require("../model/builtyCounterModel");
-const VehicleMaster = require("../model/maintenanceDevice.model");
-const Driver = require("../model/driverModel");
-const { notifyVendor, notifyDriverBuiltyAssignment, notifySupervisorBuiltyCreatedByWorker, notifySupervisorBuiltyDispatched, notifySupervisorBuiltyCompleted, notifySupervisorBuiltyCancelled, checkSupervisorNotificationPermission } = require('../services/notificationService');
-const { logAction } = require('../utils/logger');
-const { recordAssignment } = require('../utils/helperFunctions');
-const Trip = require("../model/tripModel");
-const Location = require("../model/location");
-const Vehicleexpense = require("../model/vehicleExpensesModel");
-const VendorLog = require("../model/vendorLog");
-const WalletLedger = require("../model/WalletLedger");
-const { addLedgerEntryOnBuiltyAdd, withdrawFundsForVehicle, updateFirstLedgerDeposit, getLedgerSummaryByBuilty, getLedgerEntriesByBuilty } = require("./ledgerController");
+const mongoose = require('mongoose')
+const Builty = require('../model/builtyModel')
+const BuiltyCounter = require('../model/builtyCounterModel')
+const VehicleMaster = require('../model/maintenanceDevice.model')
+const Driver = require('../model/driverModel')
+const {
+  notifyVendor,
+  notifyDriverBuiltyAssignment,
+  notifySupervisorBuiltyCreatedByWorker,
+  notifySupervisorBuiltyDispatched,
+  notifySupervisorBuiltyCompleted,
+  notifySupervisorBuiltyCancelled,
+  checkSupervisorNotificationPermission,
+} = require('../services/notificationService')
+const { logAction } = require('../utils/logger')
+const { recordAssignment } = require('../utils/helperFunctions')
+const Trip = require('../model/tripModel')
+const Location = require('../model/location')
+const Vehicleexpense = require('../model/vehicleExpensesModel')
+const VendorLog = require('../model/vendorLog')
+const WalletLedger = require('../model/WalletLedger')
+const {
+  addLedgerEntryOnBuiltyAdd,
+  withdrawFundsForVehicle,
+  updateFirstLedgerDeposit,
+  getLedgerSummaryByBuilty,
+  getLedgerEntriesByBuilty,
+} = require('./ledgerController')
 const roleModelMap = {
-  school: "School",
-  branch: "Branch",
-  branchGroup: "BranchGroup",
-};
+  school: 'School',
+  branch: 'Branch',
+  branchGroup: 'BranchGroup',
+}
 
-const upsertBuiltyExpense = async ({
-  builty,
-  trip,
-  expenseType,
-  amount,
-  description,
-}) => {
+const upsertBuiltyExpense = async ({ builty, trip, expenseType, amount, description }) => {
   // LOG: Check if amount exists
   if (amount === undefined) {
-    console.log(`[SKIP] No withdrawal: amount is undefined for ${expenseType}`);
-    return;
+    console.log(`[SKIP] No withdrawal: amount is undefined for ${expenseType}`)
+    return
   }
 
-  const finalAmount = Number(amount || 0);
+  const finalAmount = Number(amount || 0)
 
   const filter = {
     builtyId: builty._id,
     expenseType,
-  };
+  }
 
-  const oldExpense = await Vehicleexpense.findOne(filter);
+  const oldExpense = await Vehicleexpense.findOne(filter)
 
   // LOG: Check for deletion/zero cases
   if (finalAmount <= 0) {
@@ -46,18 +54,20 @@ const upsertBuiltyExpense = async ({
       if (trip?._id) {
         await Trip.findByIdAndUpdate(trip._id, {
           $inc: { spentAmount: -Number(oldExpense.amount || 0) },
-        });
+        })
       }
-      await Vehicleexpense.deleteOne(filter);
-      console.log(`[LOG] Expense deleted/zeroed out for ${expenseType}. No withdrawal made.`);
+      await Vehicleexpense.deleteOne(filter)
+      console.log(`[LOG] Expense deleted/zeroed out for ${expenseType}. No withdrawal made.`)
     } else {
-      console.log(`[SKIP] No withdrawal: finalAmount is <= 0 and no old expense to delete for ${expenseType}`);
+      console.log(
+        `[SKIP] No withdrawal: finalAmount is <= 0 and no old expense to delete for ${expenseType}`,
+      )
     }
-    return;
+    return
   }
 
   if (oldExpense) {
-    const diff = finalAmount - Number(oldExpense.amount || 0);
+    const diff = finalAmount - Number(oldExpense.amount || 0)
 
     await Vehicleexpense.findByIdAndUpdate(oldExpense._id, {
       $set: {
@@ -65,12 +75,12 @@ const upsertBuiltyExpense = async ({
         description,
         date: new Date(),
       },
-    });
+    })
 
     if (trip?._id && diff !== 0) {
       await Trip.findByIdAndUpdate(trip._id, {
         $inc: { spentAmount: diff },
-      });
+      })
     }
 
     // LOG: Check if amounts are actually different
@@ -83,38 +93,40 @@ const upsertBuiltyExpense = async ({
         tripId: trip?._id,
         builtyId: builty._id,
         actionBy: builty.createdBy,
-        expenseId: oldExpense._id
-      });
-      console.log(`[SUCCESS] Withdrawal triggered for UPDATE of ${expenseType}`);
+        expenseId: oldExpense._id,
+      })
+      console.log(`[SUCCESS] Withdrawal triggered for UPDATE of ${expenseType}`)
     } else {
-      console.log(`[SKIP] No withdrawal: new amount (${finalAmount}) matches old amount (${oldExpense.amount}) for ${expenseType}`);
+      console.log(
+        `[SKIP] No withdrawal: new amount (${finalAmount}) matches old amount (${oldExpense.amount}) for ${expenseType}`,
+      )
     }
-    return;
+    return
   }
 
   // FIX: Capture the created document so we have an ID
   const newExpense = await Vehicleexpense.create({
     driverId: builty.driverId || null,
     deviceId: builty.vehicleId || null,
-    vehicleName: builty.vehicleNumber || "",
+    vehicleName: builty.vehicleNumber || '',
     amount: finalAmount,
     expenseType,
     date: new Date(),
-    vendor: "",
+    vendor: '',
     description,
-    paymentMode: "Cash",
-    location: "",
-    lat: "",
-    long: "",
+    paymentMode: 'Cash',
+    location: '',
+    lat: '',
+    long: '',
     builtyId: builty._id,
-  });
+  })
 
   // LOG: Check for Trip ID
   if (trip?._id) {
     await Trip.findByIdAndUpdate(trip._id, {
       $inc: { spentAmount: finalAmount },
-    });
-    console.log("New Expense Created:", finalAmount);
+    })
+    console.log('New Expense Created:', finalAmount)
 
     await withdrawFundsForVehicle({
       driverId: builty.driverId,
@@ -124,191 +136,195 @@ const upsertBuiltyExpense = async ({
       tripId: trip._id,
       builtyId: builty._id,
       actionBy: builty.createdBy,
-      expenseId: newExpense._id
-    });
-    console.log(`[SUCCESS] Withdrawal triggered for NEW creation of ${expenseType}`);
+      expenseId: newExpense._id,
+    })
+    console.log(`[SUCCESS] Withdrawal triggered for NEW creation of ${expenseType}`)
   } else {
-    console.log(`[SKIP] No withdrawal: New expense created for ${expenseType}, but no trip ID found to link withdrawal.`);
+    console.log(
+      `[SKIP] No withdrawal: New expense created for ${expenseType}, but no trip ID found to link withdrawal.`,
+    )
   }
-};
+}
 
 const syncBuiltyAutoExpenses = async ({ builty, body, allowedTypes, trip }) => {
-  const tripId = trip?._id || trip;
-  const tripObject = tripId ? { _id: tripId } : null;
+  const tripId = trip?._id || trip
+  const tripObject = tripId ? { _id: tripId } : null
 
-  if (allowedTypes.includes("loading")) {
+  if (allowedTypes.includes('loading')) {
     await upsertBuiltyExpense({
       builty,
       trip: tripObject,
-      expenseType: "Loading Charge",
+      expenseType: 'Loading Charge',
       amount: body.loadingCharge !== undefined ? body.loadingCharge : builty.loadingCharge,
-      description: "Auto expense from builty loadingCharge",
-    });
+      description: 'Auto expense from builty loadingCharge',
+    })
 
     await upsertBuiltyExpense({
       builty,
       trip: tripObject,
-      expenseType: "Load Kata Charge",
+      expenseType: 'Load Kata Charge',
       amount: body.loadKataCharge !== undefined ? body.loadKataCharge : builty.loadKataCharge,
-      description: "Auto expense from builty loadKataCharge",
-    });
+      description: 'Auto expense from builty loadKataCharge',
+    })
   }
 
-  if (allowedTypes.includes("unloading")) {
+  if (allowedTypes.includes('unloading')) {
     await upsertBuiltyExpense({
       builty,
       trip: tripObject,
-      expenseType: "Unloading Charge",
+      expenseType: 'Unloading Charge',
       amount: body.unLoadingCharge !== undefined ? body.unLoadingCharge : builty.unLoadingCharge,
-      description: "Auto expense from builty unLoadingCharge",
-    });
+      description: 'Auto expense from builty unLoadingCharge',
+    })
 
     await upsertBuiltyExpense({
       builty,
       trip: tripObject,
-      expenseType: "Unloading Kata Charge",
-      amount: body.unLoadKataCharge !== undefined ? body.unLoadKataCharge : (body.unloadingKataCharge !== undefined ? body.unloadingKataCharge : builty.unLoadKataCharge),
-      description: "Auto expense from builty unloadingKataCharge",
-    });
+      expenseType: 'Unloading Kata Charge',
+      amount:
+        body.unLoadKataCharge !== undefined
+          ? body.unLoadKataCharge
+          : body.unloadingKataCharge !== undefined
+            ? body.unloadingKataCharge
+            : builty.unLoadKataCharge,
+      description: 'Auto expense from builty unloadingKataCharge',
+    })
   }
-};
+}
 
 const applyHierarchy = (req, payload) => {
-  const role = req.user.role;
-  const roleType = req.user.roleType;
+  const role = req.user.role
+  const roleType = req.user.roleType
 
-  if (role === "user") {
-    payload.supervisorId = (req.user.role === 'worker' ? req.user.supervisor : req.user.id);
-    payload.supervisorModel = roleModelMap[roleType];
+  if (role === 'user') {
+    payload.supervisorId = req.user.role === 'worker' ? req.user.supervisor : req.user.id
+    payload.supervisorModel = roleModelMap[roleType]
   }
 
-  if (role === "worker") {
-    payload.workerId = req.user.id;
-    payload.supervisorId = req.user.supervisor;
-    payload.supervisorModel = roleModelMap[roleType] || req.user.supervisorModel;
+  if (role === 'worker') {
+    payload.workerId = req.user.id
+    payload.supervisorId = req.user.supervisor
+    payload.supervisorModel = roleModelMap[roleType] || req.user.supervisorModel
   }
 
-  return payload;
-};
+  return payload
+}
 
 const normalizeDriverAdvanceFields = (input = {}, existing = null) => {
   const toFiniteNumber = (val) => {
-    if (val === undefined || val === null || val === "") return undefined;
-    const num = Number(val);
-    return Number.isFinite(num) ? num : undefined;
-  };
+    if (val === undefined || val === null || val === '') return undefined
+    const num = Number(val)
+    return Number.isFinite(num) ? num : undefined
+  }
 
-  const rawType = input.driverAdvanceType !== undefined
-    ? input.driverAdvanceType
-    : existing?.driverAdvanceType;
-  const driverAdvanceType = rawType === "party" ? "party" : "office";
+  const rawType =
+    input.driverAdvanceType !== undefined ? input.driverAdvanceType : existing?.driverAdvanceType
+  const driverAdvanceType = rawType === 'party' ? 'party' : 'office'
 
-  const amountFromVehicleExpense = toFiniteNumber(input.vehicleExpenseAmount);
-  const amountFromSelectedField = driverAdvanceType === "party"
-    ? toFiniteNumber(input.partyAdvance)
-    : toFiniteNumber(input.officeAdvance);
-  const amountFromExisting = toFiniteNumber(existing?.vehicleExpenseAmount);
+  const amountFromVehicleExpense = toFiniteNumber(input.vehicleExpenseAmount)
+  const amountFromSelectedField =
+    driverAdvanceType === 'party'
+      ? toFiniteNumber(input.partyAdvance)
+      : toFiniteNumber(input.officeAdvance)
+  const amountFromExisting = toFiniteNumber(existing?.vehicleExpenseAmount)
 
   const vehicleExpenseAmount =
-    amountFromVehicleExpense ??
-    amountFromSelectedField ??
-    amountFromExisting ??
-    0;
+    amountFromVehicleExpense ?? amountFromSelectedField ?? amountFromExisting ?? 0
 
   return {
     driverAdvanceType,
     vehicleExpenseAmount,
-    officeAdvance: driverAdvanceType === "office" ? vehicleExpenseAmount : 0,
-    partyAdvance: driverAdvanceType === "party" ? vehicleExpenseAmount : 0,
-  };
-};
+    officeAdvance: driverAdvanceType === 'office' ? vehicleExpenseAmount : 0,
+    partyAdvance: driverAdvanceType === 'party' ? vehicleExpenseAmount : 0,
+  }
+}
 
 exports.createBuilty = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
-    const payload = applyHierarchy(req, req.body);
+    const payload = applyHierarchy(req, req.body)
 
     if (!payload.supervisorId) {
-      return res.status(400).json({ message: "supervisorId is required" });
+      return res.status(400).json({ message: 'supervisorId is required' })
     }
 
     if (!payload.supervisorModel) {
-      return res.status(400).json({ message: "supervisorModel is required" });
+      return res.status(400).json({ message: 'supervisorModel is required' })
     }
 
     if (!payload.consignerName) {
-      return res.status(400).json({ message: "consignerName is required" });
+      return res.status(400).json({ message: 'consignerName is required' })
     }
 
     if (!payload.consigneeName) {
-      return res.status(400).json({ message: "consigneeName is required" });
+      return res.status(400).json({ message: 'consigneeName is required' })
     }
 
     if (!payload.consignerId) {
-      return res.status(400).json({ message: "consignerId is required" });
+      return res.status(400).json({ message: 'consignerId is required' })
     }
 
     if (!payload.consigneeId) {
-      return res.status(400).json({ message: "consigneeId is required" });
+      return res.status(400).json({ message: 'consigneeId is required' })
     }
 
     if (!payload.pickupLocationId) {
-      return res.status(400).json({ message: "pickupLocationId is required" });
+      return res.status(400).json({ message: 'pickupLocationId is required' })
     }
 
     if (!payload.destinationLocationId) {
-      return res.status(400).json({ message: "destinationLocationId is required" });
+      return res.status(400).json({ message: 'destinationLocationId is required' })
     }
 
     if (!payload.vehicleOwnership) {
-      return res.status(400).json({ message: "vehicleOwnership is required" });
+      return res.status(400).json({ message: 'vehicleOwnership is required' })
     }
 
     if (!payload.bookingMode) {
-      return res.status(400).json({ message: "bookingMode is required" });
+      return res.status(400).json({ message: 'bookingMode is required' })
     }
 
     if (!payload.vehicleNumber && !payload.vehicleId) {
-      return res.status(400).json({ message: "vehicleNumber or vehicleId is required" });
+      return res.status(400).json({ message: 'vehicleNumber or vehicleId is required' })
     }
     // if (payload.vendorId && (payload.advanceMode === "fuel" || payload.advanceMode === "cash_fuel")) {
     //   return res.status(400).json({ message: "vendorId should not be provided" });
     // }
 
     if (!payload.products || payload.products.length === 0) {
-      return res.status(400).json({ message: "products are required" });
+      return res.status(400).json({ message: 'products are required' })
     }
 
     if (payload.vehicleId) {
-      const vehicle = await VehicleMaster.findById(payload.vehicleId);
+      const vehicle = await VehicleMaster.findById(payload.vehicleId)
 
       if (!vehicle) {
-        return res.status(404).json({ message: "Vehicle not found" });
+        return res.status(404).json({ message: 'Vehicle not found' })
       }
       if (!payload.tripId) {
         if (vehicle.isAssigned) {
           return res.status(400).json({
-            message: "Vehicle is already assigned to another active builty",
-          });
+            message: 'Vehicle is already assigned to another active builty',
+          })
         }
       }
-      payload.vehicleNumber = vehicle.vehicleNumber;
-      payload.grossVehicleWeight = vehicle.grossVehicleWeight;
+      payload.vehicleNumber = vehicle.vehicleNumber
+      payload.grossVehicleWeight = vehicle.grossVehicleWeight
     }
 
     if (!payload.grossVehicleWeight) {
-      return res.status(400).json({ message: "grossVehicleWeight is required" });
+      return res.status(400).json({ message: 'grossVehicleWeight is required' })
     }
 
-    if (payload.bookingMode === "transporter" && !payload.transporterId) {
-      return res.status(400).json({ message: "transporterId is required" });
+    if (payload.bookingMode === 'transporter' && !payload.transporterId) {
+      return res.status(400).json({ message: 'transporterId is required' })
     }
 
-    if (payload.bookingMode === "commissionAgent" && !payload.commissionAgentId) {
-      return res.status(400).json({ message: "commissionAgentId is required" });
+    if (payload.bookingMode === 'commissionAgent' && !payload.commissionAgentId) {
+      return res.status(400).json({ message: 'commissionAgentId is required' })
     }
     // if (payload.vendorId && (payload.advanceMode === "fuel" || payload.advanceMode === "cash_fuel")) {
     //   return res.status(400).json({ message: "vendorId should not be provided" });
@@ -318,74 +334,76 @@ exports.createBuilty = async (req, res) => {
       {
         supervisorId: payload.supervisorId,
         supervisorModel: payload.supervisorModel,
-        builtyType: "regular"
+        builtyType: 'regular',
       },
       { $inc: { seq: 1 } },
-      { new: true, upsert: true }
-    );
+      { new: true, upsert: true },
+    )
 
-    payload.tpNo = `TP-${String(counter.seq).padStart(4, "0")}`;
-    payload.vehicleNumber = payload.vehicleNumber.toUpperCase();
-    payload.createdBy = req.user.id;
-    payload.createdByRole = req.user.role;
-    payload.status = "Created";
+    payload.tpNo = `TP-${String(counter.seq).padStart(4, '0')}`
+    payload.vehicleNumber = payload.vehicleNumber.toUpperCase()
+    payload.createdBy = req.user.id
+    payload.createdByRole = req.user.role
+    payload.status = 'Created'
 
-    if (payload.bagWeight !== undefined && payload.bagWeight !== "") {
-      payload.bagWeight = Number(payload.bagWeight);
+    if (payload.bagWeight !== undefined && payload.bagWeight !== '') {
+      payload.bagWeight = Number(payload.bagWeight)
     }
 
-    if (payload.poch_bal !== undefined && payload.poch_bal !== "") {
-      payload.poch_bal = payload.poch_bal === null ? null : Number(payload.poch_bal);
+    if (payload.poch_bal !== undefined && payload.poch_bal !== '') {
+      payload.poch_bal = payload.poch_bal === null ? null : Number(payload.poch_bal)
     }
 
-    if (payload.fuel_amount !== undefined && payload.fuel_amount !== "") {
-      payload.fuel_amount = payload.fuel_amount === null ? null : Number(payload.fuel_amount);
+    if (payload.fuel_amount !== undefined && payload.fuel_amount !== '') {
+      payload.fuel_amount = payload.fuel_amount === null ? null : Number(payload.fuel_amount)
     }
 
-    if (payload.tds !== undefined && payload.tds !== "") {
-      payload.tds = Boolean(payload.tds === true || payload.tds === "true" || payload.tds === 1 || payload.tds === "1");
+    if (payload.tds !== undefined && payload.tds !== '') {
+      payload.tds = Boolean(
+        payload.tds === true || payload.tds === 'true' || payload.tds === 1 || payload.tds === '1',
+      )
     }
 
-    if (payload.driverBhatta !== undefined && payload.driverBhatta !== "") {
-      payload.driverBhatta = payload.driverBhatta === null ? null : Number(payload.driverBhatta);
+    if (payload.driverBhatta !== undefined && payload.driverBhatta !== '') {
+      payload.driverBhatta = payload.driverBhatta === null ? null : Number(payload.driverBhatta)
     }
 
-    if (payload["ADVANCE BHADA PAYMENT MODE"] !== undefined) {
-      payload.advanceBhadaPaymentMode = payload["ADVANCE BHADA PAYMENT MODE"];
+    if (payload['ADVANCE BHADA PAYMENT MODE'] !== undefined) {
+      payload.advanceBhadaPaymentMode = payload['ADVANCE BHADA PAYMENT MODE']
     }
-    if (payload["RECEIVED BHADA PAYMENT MODE"] !== undefined) {
-      payload.receivedBhadaPaymentMode = payload["RECEIVED BHADA PAYMENT MODE"];
+    if (payload['RECEIVED BHADA PAYMENT MODE'] !== undefined) {
+      payload.receivedBhadaPaymentMode = payload['RECEIVED BHADA PAYMENT MODE']
     }
 
-    Object.assign(payload, normalizeDriverAdvanceFields(payload));
+    Object.assign(payload, normalizeDriverAdvanceFields(payload))
 
-    const builty = await Builty.create(payload);
+    const builty = await Builty.create(payload)
 
-    let createdTrip = null;
+    let createdTrip = null
 
     if (payload.driverId && payload.vehicleId) {
       const pickupLocation = await Location.findById(payload.pickupLocationId)
-        .select("name locationName")
-        .lean();
+        .select('name locationName')
+        .lean()
 
       const destinationLocation = await Location.findById(payload.destinationLocationId)
-        .select("name locationName")
-        .lean();
+        .select('name locationName')
+        .lean()
 
-      createdTrip = await linkBuiltyToTrip({ payload, builty, req });
+      createdTrip = await linkBuiltyToTrip({ payload, builty, req })
       await Driver.findByIdAndUpdate(payload.driverId, {
         $set: {
           currentTripId: createdTrip._id,
         },
-      });
+      })
     }
 
     await syncBuiltyAutoExpenses({
       builty,
       body: payload,
-      allowedTypes: ["loading"],
-      trip: createdTrip
-    });
+      allowedTypes: ['loading'],
+      trip: createdTrip,
+    })
 
     if (payload.vendorId) {
       await handleVendorAssignment({
@@ -396,25 +414,25 @@ exports.createBuilty = async (req, res) => {
         driverId: payload.driverId,
         supervisorId: payload.supervisorId,
         description: payload.description,
-      });
+      })
 
       const canNotifyVendor = await checkSupervisorNotificationPermission(
         payload.supervisorId,
         payload.supervisorModel,
-        "vendor_builty_create_notification"
-      );
+        'vendor_builty_create_notification',
+      )
 
       if (canNotifyVendor) {
-        notifyVendor(payload.vendorId, builty).catch(err => {
-          console.error("Async notification background error:", err);
-        });
+        notifyVendor(payload.vendorId, builty).catch((err) => {
+          console.error('Async notification background error:', err)
+        })
       }
     }
 
     if (payload.vehicleId) {
       await VehicleMaster.findByIdAndUpdate(payload.vehicleId, {
         isAssigned: true,
-      });
+      })
     }
     if (payload.driverId) {
       await Driver.findByIdAndUpdate(payload.driverId, {
@@ -422,18 +440,18 @@ exports.createBuilty = async (req, res) => {
           isAssigned: true,
           deviceId: payload.vehicleId || null,
         },
-      });
+      })
 
       const canNotifyDriver = await checkSupervisorNotificationPermission(
         payload.supervisorId,
         payload.supervisorModel,
-        "driver_trip_builty_notification"
-      );
+        'driver_trip_builty_notification',
+      )
 
       if (canNotifyDriver) {
         notifyDriverBuiltyAssignment(payload.driverId, builty).catch((err) => {
-          console.error("Async driver Builty notification error:", err);
-        });
+          console.error('Async driver Builty notification error:', err)
+        })
       }
     }
 
@@ -446,19 +464,19 @@ exports.createBuilty = async (req, res) => {
         builtyId: builty._id,
         actionBy: req.user.id,
         actionByRole: req.user.role,
-        reason: "Assigned via Builty creation",
-      });
+        reason: 'Assigned via Builty creation',
+      })
     }
 
-    if (req.user.role === "worker") {
+    if (req.user.role === 'worker') {
       notifySupervisorBuiltyCreatedByWorker(
         payload.supervisorId,
         payload.supervisorModel,
         builty,
-        req.user.name || req.user.username || "Worker"
+        req.user.name || req.user.username || 'Worker',
       ).catch((err) => {
-        console.error("Async worker builty notification error:", err);
-      });
+        console.error('Async worker builty notification error:', err)
+      })
     }
     try {
       await logAction({
@@ -473,16 +491,16 @@ exports.createBuilty = async (req, res) => {
         userAgent: req.headers ? req.headers['user-agent'] : null,
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        status: 'SUCCESS'
-      });
+        status: 'SUCCESS',
+      })
     } catch (logError) {
-      console.error("Audit log failed for create:", logError);
+      console.error('Audit log failed for create:', logError)
     }
     return res.status(201).json({
-      message: "Builty created successfully",
+      message: 'Builty created successfully',
       builty,
       trip: createdTrip,
-    });
+    })
   } catch (error) {
     try {
       await logAction({
@@ -496,23 +514,23 @@ exports.createBuilty = async (req, res) => {
         userAgent: req.headers ? req.headers['user-agent'] : null,
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        error: error.message
-      });
-    } catch (logErr) { }
+        error: error.message,
+      })
+    } catch (logErr) {}
     return res.status(500).json({
-      message: "Error creating builty",
+      message: 'Error creating builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 const linkBuiltyToTrip = async ({ payload, builty, req }) => {
   try {
-    let trip;
+    let trip
 
     // Explicitly grab the dates from payload or req.body
-    const explicitLoadingStartDate = payload.loadingStartDate || req.body.loadingStartDate;
-    const explicitLoadingEndDate = payload.loadingEndDate || req.body.loadingEndDate;
+    const explicitLoadingStartDate = payload.loadingStartDate || req.body.loadingStartDate
+    const explicitLoadingEndDate = payload.loadingEndDate || req.body.loadingEndDate
 
     if (payload.tripId) {
       // UPDATE EXISTING TRIP
@@ -521,21 +539,25 @@ const linkBuiltyToTrip = async ({ payload, builty, req }) => {
         {
           $addToSet: { builtyIds: builty._id },
           ...(explicitLoadingStartDate && { loadingStartDate: explicitLoadingStartDate }),
-          ...(explicitLoadingEndDate && { loadingEndDate: explicitLoadingEndDate })
+          ...(explicitLoadingEndDate && { loadingEndDate: explicitLoadingEndDate }),
         },
-        { new: true }
-      );
+        { new: true },
+      )
 
       if (!trip) {
-        throw new Error(`Trip with ID ${payload.tripId} not found`);
+        throw new Error(`Trip with ID ${payload.tripId} not found`)
       }
     } else {
       // CREATE NEW TRIP
-      const pickup = await Location.findById(payload.pickupLocationId).select("name locationName").lean();
-      const dest = await Location.findById(payload.destinationLocationId).select("name locationName").lean();
+      const pickup = await Location.findById(payload.pickupLocationId)
+        .select('name locationName')
+        .lean()
+      const dest = await Location.findById(payload.destinationLocationId)
+        .select('name locationName')
+        .lean()
 
-      const crypto = require("crypto");
-      const generatedTripId = `TRIP-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+      const crypto = require('crypto')
+      const generatedTripId = `TRIP-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
 
       trip = await Trip.create({
         tripId: generatedTripId,
@@ -546,16 +568,16 @@ const linkBuiltyToTrip = async ({ payload, builty, req }) => {
         builtyIds: [builty._id],
         startLocation: pickup?.name || pickup?.locationName || payload.pickupLocationId.toString(),
         endLocation: dest?.name || dest?.locationName || payload.destinationLocationId.toString(),
-        materialType: payload.products?.[0]?.productName || "",
-        transportMode: "transport",
+        materialType: payload.products?.[0]?.productName || '',
+        transportMode: 'transport',
         budgetAllocated: payload.vehicleExpenseAmount || 0,
-        status: "in-progress",
+        status: 'in-progress',
         // Properly populated here:
         loadingStartDate: explicitLoadingStartDate || null,
         loadingEndDate: explicitLoadingEndDate || null,
-      });
+      })
 
-      await Driver.findByIdAndUpdate(payload.driverId, { $set: { currentTripId: trip._id } });
+      await Driver.findByIdAndUpdate(payload.driverId, { $set: { currentTripId: trip._id } })
     }
 
     // Handle Ledger Entry if expense amount is provided
@@ -564,233 +586,233 @@ const linkBuiltyToTrip = async ({ payload, builty, req }) => {
         driverId: payload.driverId,
         supervisorId: payload.supervisorId,
         vehicleId: payload.vehicleId,
-        type: "DEPOSIT",
+        type: 'DEPOSIT',
         amount: Number(payload.vehicleExpenseAmount),
         tripId: trip._id,
         builtyId: builty._id,
-        actionBy: req.user.id
-      });
+        actionBy: req.user.id,
+      })
     }
 
-    return trip;
+    return trip
   } catch (error) {
-    console.error("Error in linkBuiltyToTrip helper:", error);
-    throw error;
+    console.error('Error in linkBuiltyToTrip helper:', error)
+    throw error
   }
-};
+}
 
 exports.updateBuilty = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
-    const { id } = req.params;
+    const { id } = req.params
 
-    const payload = applyHierarchy(req, req.body);
+    const payload = applyHierarchy(req, req.body)
 
-    const builty = await Builty.findById(id);
+    const builty = await Builty.findById(id)
 
     if (!builty) {
-      return res.status(404).json({ message: "Builty not found" });
+      return res.status(404).json({ message: 'Builty not found' })
     }
 
     if (
       String(builty.supervisorId) !== String(payload.supervisorId) ||
       builty.supervisorModel !== payload.supervisorModel
     ) {
-      return res.status(403).json({ message: "Access denied for this builty" });
+      return res.status(403).json({ message: 'Access denied for this builty' })
     }
 
     if (!payload.supervisorId) {
-      return res.status(400).json({ message: "supervisorId is required" });
+      return res.status(400).json({ message: 'supervisorId is required' })
     }
 
     if (!payload.supervisorModel) {
-      return res.status(400).json({ message: "supervisorModel is required" });
+      return res.status(400).json({ message: 'supervisorModel is required' })
     }
 
     if (!payload.consignerName) {
-      return res.status(400).json({ message: "consignerName is required" });
+      return res.status(400).json({ message: 'consignerName is required' })
     }
 
     if (!payload.consigneeName) {
-      return res.status(400).json({ message: "consigneeName is required" });
+      return res.status(400).json({ message: 'consigneeName is required' })
     }
 
     if (!payload.consignerId) {
-      return res.status(400).json({ message: "consignerId is required" });
+      return res.status(400).json({ message: 'consignerId is required' })
     }
 
     if (!payload.consigneeId) {
-      return res.status(400).json({ message: "consigneeId is required" });
+      return res.status(400).json({ message: 'consigneeId is required' })
     }
 
     if (!payload.destinationLocationId) {
-      return res.status(400).json({ message: "destinationLocationId is required" });
+      return res.status(400).json({ message: 'destinationLocationId is required' })
     }
 
     if (!payload.pickupLocationId) {
-      return res.status(400).json({ message: "pickupLocationId is required" });
+      return res.status(400).json({ message: 'pickupLocationId is required' })
     }
 
     if (!payload.vehicleOwnership) {
-      return res.status(400).json({ message: "vehicleOwnership is required" });
+      return res.status(400).json({ message: 'vehicleOwnership is required' })
     }
 
     if (!payload.bookingMode) {
-      return res.status(400).json({ message: "bookingMode is required" });
+      return res.status(400).json({ message: 'bookingMode is required' })
     }
 
     if (!payload.vehicleNumber && !payload.vehicleId) {
-      return res.status(400).json({ message: "vehicleNumber or vehicleId is required" });
+      return res.status(400).json({ message: 'vehicleNumber or vehicleId is required' })
     }
 
     if (payload.vehicleId) {
-      const vehicle = await VehicleMaster.findById(payload.vehicleId).lean();
+      const vehicle = await VehicleMaster.findById(payload.vehicleId).lean()
 
       if (!vehicle) {
-        return res.status(404).json({ message: "Vehicle not found" });
+        return res.status(404).json({ message: 'Vehicle not found' })
       }
 
-      payload.vehicleNumber = vehicle.vehicleNumber;
-      payload.grossVehicleWeight = vehicle.grossVehicleWeight;
+      payload.vehicleNumber = vehicle.vehicleNumber
+      payload.grossVehicleWeight = vehicle.grossVehicleWeight
     }
 
     if (!payload.grossVehicleWeight) {
-      return res.status(400).json({ message: "grossVehicleWeight is required" });
+      return res.status(400).json({ message: 'grossVehicleWeight is required' })
     }
 
-    if (payload.bookingMode === "transporter" && !payload.transporterId) {
-      return res.status(400).json({ message: "transporterId is required" });
+    if (payload.bookingMode === 'transporter' && !payload.transporterId) {
+      return res.status(400).json({ message: 'transporterId is required' })
     }
 
-    if (payload.bookingMode === "commissionAgent" && !payload.commissionAgentId) {
-      return res.status(400).json({ message: "commissionAgentId is required" });
+    if (payload.bookingMode === 'commissionAgent' && !payload.commissionAgentId) {
+      return res.status(400).json({ message: 'commissionAgentId is required' })
     }
 
-    if (payload.bookingMode === "transporter") {
-      payload.commissionAgentId = null;
+    if (payload.bookingMode === 'transporter') {
+      payload.commissionAgentId = null
     }
 
-    if (payload.bookingMode === "commissionAgent") {
-      payload.transporterId = null;
+    if (payload.bookingMode === 'commissionAgent') {
+      payload.transporterId = null
     }
 
     if (payload.vehicleNumber) {
-      payload.vehicleNumber = payload.vehicleNumber.toUpperCase();
+      payload.vehicleNumber = payload.vehicleNumber.toUpperCase()
     }
 
-    if (payload.bagWeight !== undefined && payload.bagWeight !== "") {
-      payload.bagWeight = Number(payload.bagWeight);
+    if (payload.bagWeight !== undefined && payload.bagWeight !== '') {
+      payload.bagWeight = Number(payload.bagWeight)
     }
 
-    if (payload.transportRateAmount !== undefined && payload.transportRateAmount !== "") {
-      payload.transportRateAmount = Number(payload.transportRateAmount);
+    if (payload.transportRateAmount !== undefined && payload.transportRateAmount !== '') {
+      payload.transportRateAmount = Number(payload.transportRateAmount)
     }
 
-    if (payload.shortageDeductionRate !== undefined && payload.shortageDeductionRate !== "") {
-      payload.shortageDeductionRate = Number(payload.shortageDeductionRate);
+    if (payload.shortageDeductionRate !== undefined && payload.shortageDeductionRate !== '') {
+      payload.shortageDeductionRate = Number(payload.shortageDeductionRate)
     }
 
-    if (payload.advanceAmount !== undefined && payload.advanceAmount !== "") {
-      payload.advanceAmount = Number(payload.advanceAmount);
+    if (payload.advanceAmount !== undefined && payload.advanceAmount !== '') {
+      payload.advanceAmount = Number(payload.advanceAmount)
     }
 
-    if (payload.advanceDieselLiters !== undefined && payload.advanceDieselLiters !== "") {
-      payload.advanceDieselLiters = Number(payload.advanceDieselLiters);
+    if (payload.advanceDieselLiters !== undefined && payload.advanceDieselLiters !== '') {
+      payload.advanceDieselLiters = Number(payload.advanceDieselLiters)
     }
 
-    if (payload.permittedGVW !== undefined && payload.permittedGVW !== "") {
-      payload.permittedGVW = Number(payload.permittedGVW);
+    if (payload.permittedGVW !== undefined && payload.permittedGVW !== '') {
+      payload.permittedGVW = Number(payload.permittedGVW)
     }
 
-    if (payload.tareWeight !== undefined && payload.tareWeight !== "") {
-      payload.tareWeight = Number(payload.tareWeight);
+    if (payload.tareWeight !== undefined && payload.tareWeight !== '') {
+      payload.tareWeight = Number(payload.tareWeight)
     }
 
-    if (payload.grossWeight !== undefined && payload.grossWeight !== "") {
-      payload.grossWeight = Number(payload.grossWeight);
+    if (payload.grossWeight !== undefined && payload.grossWeight !== '') {
+      payload.grossWeight = Number(payload.grossWeight)
     }
 
-    if (payload.discountWeight !== undefined && payload.discountWeight !== "") {
-      payload.discountWeight = Number(payload.discountWeight);
+    if (payload.discountWeight !== undefined && payload.discountWeight !== '') {
+      payload.discountWeight = Number(payload.discountWeight)
     }
 
-    if (payload.loadingEmptyWeight !== undefined && payload.loadingEmptyWeight !== "") {
-      payload.loadingEmptyWeight = Number(payload.loadingEmptyWeight);
+    if (payload.loadingEmptyWeight !== undefined && payload.loadingEmptyWeight !== '') {
+      payload.loadingEmptyWeight = Number(payload.loadingEmptyWeight)
     }
 
-    if (payload.loadingLoadedWeight !== undefined && payload.loadingLoadedWeight !== "") {
-      payload.loadingLoadedWeight = Number(payload.loadingLoadedWeight);
+    if (payload.loadingLoadedWeight !== undefined && payload.loadingLoadedWeight !== '') {
+      payload.loadingLoadedWeight = Number(payload.loadingLoadedWeight)
     }
 
-    if (payload.loadingMaterialWeight !== undefined && payload.loadingMaterialWeight !== "") {
-      payload.loadingMaterialWeight = Number(payload.loadingMaterialWeight);
+    if (payload.loadingMaterialWeight !== undefined && payload.loadingMaterialWeight !== '') {
+      payload.loadingMaterialWeight = Number(payload.loadingMaterialWeight)
     }
 
-    if (payload.deliveryLoadedWeight !== undefined && payload.deliveryLoadedWeight !== "") {
-      payload.deliveryLoadedWeight = Number(payload.deliveryLoadedWeight);
+    if (payload.deliveryLoadedWeight !== undefined && payload.deliveryLoadedWeight !== '') {
+      payload.deliveryLoadedWeight = Number(payload.deliveryLoadedWeight)
     }
 
-    if (payload.deliveryEmptyWeight !== undefined && payload.deliveryEmptyWeight !== "") {
-      payload.deliveryEmptyWeight = Number(payload.deliveryEmptyWeight);
+    if (payload.deliveryEmptyWeight !== undefined && payload.deliveryEmptyWeight !== '') {
+      payload.deliveryEmptyWeight = Number(payload.deliveryEmptyWeight)
     }
 
-    if (payload.deliveryMaterialWeight !== undefined && payload.deliveryMaterialWeight !== "") {
-      payload.deliveryMaterialWeight = Number(payload.deliveryMaterialWeight);
+    if (payload.deliveryMaterialWeight !== undefined && payload.deliveryMaterialWeight !== '') {
+      payload.deliveryMaterialWeight = Number(payload.deliveryMaterialWeight)
     }
 
-    if (payload.totalBagWeight !== undefined && payload.totalBagWeight !== "") {
-      payload.totalBagWeight = Number(payload.totalBagWeight);
+    if (payload.totalBagWeight !== undefined && payload.totalBagWeight !== '') {
+      payload.totalBagWeight = Number(payload.totalBagWeight)
     }
 
-    if (payload.paymentCutAmount !== undefined && payload.paymentCutAmount !== "") {
-      payload.paymentCutAmount = Number(payload.paymentCutAmount);
+    if (payload.paymentCutAmount !== undefined && payload.paymentCutAmount !== '') {
+      payload.paymentCutAmount = Number(payload.paymentCutAmount)
     }
 
-    if (payload.startOdometerReading !== undefined && payload.startOdometerReading !== "") {
-      payload.startOdometerReading = Number(payload.startOdometerReading);
+    if (payload.startOdometerReading !== undefined && payload.startOdometerReading !== '') {
+      payload.startOdometerReading = Number(payload.startOdometerReading)
     }
 
-    if (payload.endOdometerReading !== undefined && payload.endOdometerReading !== "") {
-      payload.endOdometerReading = Number(payload.endOdometerReading);
+    if (payload.endOdometerReading !== undefined && payload.endOdometerReading !== '') {
+      payload.endOdometerReading = Number(payload.endOdometerReading)
     }
 
-    if (payload.weightPerBag !== undefined && payload.weightPerBag !== "") {
-      payload.weightPerBag = Number(payload.weightPerBag);
+    if (payload.weightPerBag !== undefined && payload.weightPerBag !== '') {
+      payload.weightPerBag = Number(payload.weightPerBag)
     }
 
-    if (payload.numberOfBags !== undefined && payload.numberOfBags !== "") {
-      payload.numberOfBags = Number(payload.numberOfBags);
+    if (payload.numberOfBags !== undefined && payload.numberOfBags !== '') {
+      payload.numberOfBags = Number(payload.numberOfBags)
     }
 
-    if (payload.netWeight !== undefined && payload.netWeight !== "") {
-      payload.netWeight = Number(payload.netWeight);
+    if (payload.netWeight !== undefined && payload.netWeight !== '') {
+      payload.netWeight = Number(payload.netWeight)
     }
 
-    if (payload.freightRate !== undefined && payload.freightRate !== "") {
-      payload.freightRate = Number(payload.freightRate);
+    if (payload.freightRate !== undefined && payload.freightRate !== '') {
+      payload.freightRate = Number(payload.freightRate)
     }
 
-    if (payload.fareAmount !== undefined && payload.fareAmount !== "") {
-      payload.fareAmount = Number(payload.fareAmount);
+    if (payload.fareAmount !== undefined && payload.fareAmount !== '') {
+      payload.fareAmount = Number(payload.fareAmount)
     }
 
-    if (payload.fareAmountAdvance !== undefined && payload.fareAmountAdvance !== "") {
-      payload.fareAmountAdvance = Number(payload.fareAmountAdvance);
+    if (payload.fareAmountAdvance !== undefined && payload.fareAmountAdvance !== '') {
+      payload.fareAmountAdvance = Number(payload.fareAmountAdvance)
     }
 
-    if (payload.loadKataCharge !== undefined && payload.loadKataCharge !== "") {
-      payload.loadKataCharge = Number(payload.loadKataCharge);
+    if (payload.loadKataCharge !== undefined && payload.loadKataCharge !== '') {
+      payload.loadKataCharge = Number(payload.loadKataCharge)
     }
 
-    if (payload.loadingCharge !== undefined && payload.loadingCharge !== "") {
-      payload.loadingCharge = Number(payload.loadingCharge);
+    if (payload.loadingCharge !== undefined && payload.loadingCharge !== '') {
+      payload.loadingCharge = Number(payload.loadingCharge)
     }
 
-    if (payload.grossVehicleWeight !== undefined && payload.grossVehicleWeight !== "") {
-      payload.grossVehicleWeight = Number(payload.grossVehicleWeight);
+    if (payload.grossVehicleWeight !== undefined && payload.grossVehicleWeight !== '') {
+      payload.grossVehicleWeight = Number(payload.grossVehicleWeight)
     }
 
     if (
@@ -799,42 +821,47 @@ exports.updateBuilty = async (req, res) => {
       payload.officeAdvance !== undefined ||
       payload.partyAdvance !== undefined
     ) {
-      Object.assign(payload, normalizeDriverAdvanceFields(payload, builty));
+      Object.assign(payload, normalizeDriverAdvanceFields(payload, builty))
     }
 
-    if (payload.driverCommissionPercentage !== undefined && payload.driverCommissionPercentage !== "") {
-      payload.driverCommissionPercentage = Number(payload.driverCommissionPercentage);
+    if (
+      payload.driverCommissionPercentage !== undefined &&
+      payload.driverCommissionPercentage !== ''
+    ) {
+      payload.driverCommissionPercentage = Number(payload.driverCommissionPercentage)
     }
 
-    if (payload.driverCommissionAmount !== undefined && payload.driverCommissionAmount !== "") {
-      payload.driverCommissionAmount = Number(payload.driverCommissionAmount);
+    if (payload.driverCommissionAmount !== undefined && payload.driverCommissionAmount !== '') {
+      payload.driverCommissionAmount = Number(payload.driverCommissionAmount)
     }
 
-    if (payload.quantity !== undefined && payload.quantity !== "") {
-      payload.quantity = Number(payload.quantity);
+    if (payload.quantity !== undefined && payload.quantity !== '') {
+      payload.quantity = Number(payload.quantity)
     }
 
-    if (payload.poch_bal !== undefined && payload.poch_bal !== "") {
-      payload.poch_bal = payload.poch_bal === null ? null : Number(payload.poch_bal);
+    if (payload.poch_bal !== undefined && payload.poch_bal !== '') {
+      payload.poch_bal = payload.poch_bal === null ? null : Number(payload.poch_bal)
     }
 
-    if (payload.fuel_amount !== undefined && payload.fuel_amount !== "") {
-      payload.fuel_amount = payload.fuel_amount === null ? null : Number(payload.fuel_amount);
+    if (payload.fuel_amount !== undefined && payload.fuel_amount !== '') {
+      payload.fuel_amount = payload.fuel_amount === null ? null : Number(payload.fuel_amount)
     }
 
-    if (payload.tds !== undefined && payload.tds !== "") {
-      payload.tds = Boolean(payload.tds === true || payload.tds === "true" || payload.tds === 1 || payload.tds === "1");
+    if (payload.tds !== undefined && payload.tds !== '') {
+      payload.tds = Boolean(
+        payload.tds === true || payload.tds === 'true' || payload.tds === 1 || payload.tds === '1',
+      )
     }
 
-    if (payload.driverBhatta !== undefined && payload.driverBhatta !== "") {
-      payload.driverBhatta = payload.driverBhatta === null ? null : Number(payload.driverBhatta);
+    if (payload.driverBhatta !== undefined && payload.driverBhatta !== '') {
+      payload.driverBhatta = payload.driverBhatta === null ? null : Number(payload.driverBhatta)
     }
 
-    if (payload["ADVANCE BHADA PAYMENT MODE"] !== undefined) {
-      payload.advanceBhadaPaymentMode = payload["ADVANCE BHADA PAYMENT MODE"];
+    if (payload['ADVANCE BHADA PAYMENT MODE'] !== undefined) {
+      payload.advanceBhadaPaymentMode = payload['ADVANCE BHADA PAYMENT MODE']
     }
-    if (payload["RECEIVED BHADA PAYMENT MODE"] !== undefined) {
-      payload.receivedBhadaPaymentMode = payload["RECEIVED BHADA PAYMENT MODE"];
+    if (payload['RECEIVED BHADA PAYMENT MODE'] !== undefined) {
+      payload.receivedBhadaPaymentMode = payload['RECEIVED BHADA PAYMENT MODE']
     }
 
     if (payload.products && Array.isArray(payload.products)) {
@@ -842,56 +869,53 @@ exports.updateBuilty = async (req, res) => {
         return {
           productName: product.productName,
           quantity:
-            product.quantity !== undefined && product.quantity !== ""
+            product.quantity !== undefined && product.quantity !== ''
               ? Number(product.quantity)
               : product.quantity,
           unit: product.unit,
           bagSize:
-            product.bagSize !== undefined && product.bagSize !== ""
+            product.bagSize !== undefined && product.bagSize !== ''
               ? Number(product.bagSize)
               : product.bagSize,
           totalBags:
-            product.totalBags !== undefined && product.totalBags !== ""
+            product.totalBags !== undefined && product.totalBags !== ''
               ? Number(product.totalBags)
               : product.totalBags,
           remarks: product.remarks,
-        };
-      });
+        }
+      })
     }
 
-    delete payload.tpNo;
-    delete payload.createdBy;
-    delete payload.createdByRole;
+    delete payload.tpNo
+    delete payload.createdBy
+    delete payload.createdByRole
 
-    const isDriverNewlyAssigned = payload.driverId &&
-      String(builty.driverId || "") !== String(payload.driverId);
+    const isDriverNewlyAssigned =
+      payload.driverId && String(builty.driverId || '') !== String(payload.driverId)
 
     const updatedBuilty = await Builty.findByIdAndUpdate(id, payload, {
       new: true,
       runValidators: true,
-    });
+    })
     const trip = await Trip.findOne({
-      $or: [
-        { builtyIds: id },
-        { builtyId: id }
-      ],
-      status: "in-progress"
-    });
+      $or: [{ builtyIds: id }, { builtyId: id }],
+      status: 'in-progress',
+    })
     if (payload.vehicleExpenseAmount !== undefined) {
-      const newAmount = Number(payload.vehicleExpenseAmount);
+      const newAmount = Number(payload.vehicleExpenseAmount)
 
       // Check if the amount is actually different before updating
       const existingEntry = await WalletLedger.findOne({
         builtyId: id,
-        type: 'DEPOSIT'
-      }).sort({ createdAt: 1 });
+        type: 'DEPOSIT',
+      }).sort({ createdAt: 1 })
 
       if (existingEntry && existingEntry.amount !== newAmount) {
         await updateFirstLedgerDeposit({
           builtyId: id,
           newAmount: newAmount,
-          actionBy: req.user.id
-        });
+          actionBy: req.user.id,
+        })
       }
     }
     if (
@@ -901,17 +925,17 @@ exports.updateBuilty = async (req, res) => {
     ) {
       await VehicleMaster.findByIdAndUpdate(builty.vehicleId, {
         isAssigned: false,
-      });
+      })
 
       await VehicleMaster.findByIdAndUpdate(payload.vehicleId, {
         isAssigned: true,
-      });
+      })
     }
 
     if (!builty.vehicleId && payload.vehicleId) {
       await VehicleMaster.findByIdAndUpdate(payload.vehicleId, {
         isAssigned: true,
-      });
+      })
     }
 
     if (
@@ -925,14 +949,14 @@ exports.updateBuilty = async (req, res) => {
           deviceId: null,
           currentTripId: null,
         },
-      });
+      })
 
       await Driver.findByIdAndUpdate(payload.driverId, {
         $set: {
           isAssigned: true,
           deviceId: payload.vehicleId,
         },
-      });
+      })
     }
 
     if (!builty.driverId && payload.driverId) {
@@ -941,7 +965,7 @@ exports.updateBuilty = async (req, res) => {
           isAssigned: true,
           deviceId: payload.vehicleId,
         },
-      });
+      })
     }
 
     if (
@@ -955,21 +979,25 @@ exports.updateBuilty = async (req, res) => {
         $set: {
           deviceId: payload.vehicleId,
         },
-      });
+      })
     }
 
-    let updatedTrip = null;
-    const assignedDriverId = payload.driverId || builty.driverId;
-    const assignedVehicleId = payload.vehicleId || builty.vehicleId;
+    let updatedTrip = null
+    const assignedDriverId = payload.driverId || builty.driverId
+    const assignedVehicleId = payload.vehicleId || builty.vehicleId
 
     if (assignedDriverId && assignedVehicleId) {
-      const pickupLocation = await Location.findById(payload.pickupLocationId || builty.pickupLocationId)
-        .select("name locationName")
-        .lean();
+      const pickupLocation = await Location.findById(
+        payload.pickupLocationId || builty.pickupLocationId,
+      )
+        .select('name locationName')
+        .lean()
 
-      const destinationLocation = await Location.findById(payload.destinationLocationId || builty.destinationLocationId)
-        .select("name locationName")
-        .lean();
+      const destinationLocation = await Location.findById(
+        payload.destinationLocationId || builty.destinationLocationId,
+      )
+        .select('name locationName')
+        .lean()
 
       const tripUpdateData = {
         driverId: assignedDriverId,
@@ -984,36 +1012,36 @@ exports.updateBuilty = async (req, res) => {
           destinationLocation?.name ||
           destinationLocation?.locationName ||
           (payload.destinationLocationId || builty.destinationLocationId)?.toString(),
-        materialType: payload.products?.[0]?.productName || builty.products?.[0]?.productName || "",
-        transportMode: "transport",
-        budgetAllocated: payload.vehicleExpenseAmount !== undefined ? payload.vehicleExpenseAmount : (builty.vehicleExpenseAmount || 0),
-      };
+        materialType: payload.products?.[0]?.productName || builty.products?.[0]?.productName || '',
+        transportMode: 'transport',
+        budgetAllocated:
+          payload.vehicleExpenseAmount !== undefined
+            ? payload.vehicleExpenseAmount
+            : builty.vehicleExpenseAmount || 0,
+      }
 
       if (payload.loadingStartDate) {
-        tripUpdateData.loadingStartDate = payload.loadingStartDate;
+        tripUpdateData.loadingStartDate = payload.loadingStartDate
       }
       if (payload.loadingEndDate) {
-        tripUpdateData.loadingEndDate = payload.loadingEndDate;
+        tripUpdateData.loadingEndDate = payload.loadingEndDate
       }
       if (payload.unloadingStartDate) {
-        tripUpdateData.unloadingStartDate = payload.unloadingStartDate;
+        tripUpdateData.unloadingStartDate = payload.unloadingStartDate
       }
       if (payload.unloadingEndDate) {
-        tripUpdateData.unloadingEndDate = payload.unloadingEndDate;
+        tripUpdateData.unloadingEndDate = payload.unloadingEndDate
       }
 
-      const existingTrip = trip || await Trip.findOne({
-        $or: [
-          { builtyIds: id },
-          { builtyId: id }
-        ],
-        status: "in-progress"
-      }) || await Trip.findOne({
-        $or: [
-          { builtyIds: id },
-          { builtyId: id }
-        ]
-      });
+      const existingTrip =
+        trip ||
+        (await Trip.findOne({
+          $or: [{ builtyIds: id }, { builtyId: id }],
+          status: 'in-progress',
+        })) ||
+        (await Trip.findOne({
+          $or: [{ builtyIds: id }, { builtyId: id }],
+        }))
 
       if (existingTrip) {
         updatedTrip = await Trip.findByIdAndUpdate(
@@ -1024,8 +1052,8 @@ exports.updateBuilty = async (req, res) => {
           },
           {
             new: true,
-          }
-        );
+          },
+        )
       } else {
         updatedTrip = await linkBuiltyToTrip({
           payload: {
@@ -1036,7 +1064,7 @@ exports.updateBuilty = async (req, res) => {
           },
           builty: updatedBuilty,
           req,
-        });
+        })
       }
 
       if (updatedTrip && assignedDriverId) {
@@ -1046,10 +1074,11 @@ exports.updateBuilty = async (req, res) => {
             deviceId: assignedVehicleId,
             isAssigned: true,
           },
-        });
+        })
       }
 
-      const vehicleChanged = payload.vehicleId && String(builty.vehicleId || "") !== String(payload.vehicleId);
+      const vehicleChanged =
+        payload.vehicleId && String(builty.vehicleId || '') !== String(payload.vehicleId)
       if ((isDriverNewlyAssigned || vehicleChanged) && assignedDriverId && assignedVehicleId) {
         await recordAssignment({
           vehicleId: assignedVehicleId,
@@ -1059,25 +1088,27 @@ exports.updateBuilty = async (req, res) => {
           builtyId: id,
           actionBy: req.user.id,
           actionByRole: req.user.role,
-          reason: "Assigned via Builty update",
-        });
+          reason: 'Assigned via Builty update',
+        })
       }
     }
 
     await syncBuiltyAutoExpenses({
       builty: updatedBuilty,
       body: payload, // Use the updated payload
-      allowedTypes: ["loading", "unloading"], // Sync all types
-      trip: updatedTrip || trip
-    });
+      allowedTypes: ['loading', 'unloading'], // Sync all types
+      trip: updatedTrip || trip,
+    })
 
-    const targetSupervisorId = updatedBuilty?.supervisorId || builty?.supervisorId || payload?.supervisorId;
-    const targetSupervisorModel = updatedBuilty?.supervisorModel || builty?.supervisorModel || payload?.supervisorModel;
-    const targetVendorId = updatedBuilty?.vendorId || builty?.vendorId || payload?.vendorId;
-    const targetDriverId = updatedBuilty?.driverId || builty?.driverId || payload?.driverId;
+    const targetSupervisorId =
+      updatedBuilty?.supervisorId || builty?.supervisorId || payload?.supervisorId
+    const targetSupervisorModel =
+      updatedBuilty?.supervisorModel || builty?.supervisorModel || payload?.supervisorModel
+    const targetVendorId = updatedBuilty?.vendorId || builty?.vendorId || payload?.vendorId
+    const targetDriverId = updatedBuilty?.driverId || builty?.driverId || payload?.driverId
 
     if (targetVendorId) {
-      if (payload.vendorId && String(builty.vendorId || "") !== String(payload.vendorId)) {
+      if (payload.vendorId && String(builty.vendorId || '') !== String(payload.vendorId)) {
         await handleVendorAssignment({
           vendorId: payload.vendorId,
           builty: updatedBuilty,
@@ -1086,19 +1117,19 @@ exports.updateBuilty = async (req, res) => {
           driverId: payload.driverId || updatedBuilty.driverId,
           supervisorId: targetSupervisorId,
           description: payload.description || updatedBuilty.description,
-        });
+        })
       }
 
       const canNotifyVendor = await checkSupervisorNotificationPermission(
         targetSupervisorId,
         targetSupervisorModel,
-        "vendor_builty_create_notification"
-      );
+        'vendor_builty_create_notification',
+      )
 
       if (canNotifyVendor) {
         notifyVendor(targetVendorId, updatedBuilty, true).catch((err) => {
-          console.error("Async vendor Builty update notification error:", err);
-        });
+          console.error('Async vendor Builty update notification error:', err)
+        })
       }
     }
 
@@ -1106,26 +1137,26 @@ exports.updateBuilty = async (req, res) => {
       const canNotifyDriver = await checkSupervisorNotificationPermission(
         targetSupervisorId,
         targetSupervisorModel,
-        "driver_trip_builty_notification"
-      );
+        'driver_trip_builty_notification',
+      )
 
       if (canNotifyDriver) {
         notifyDriverBuiltyAssignment(targetDriverId, updatedBuilty, true).catch((err) => {
-          console.error("Async driver Builty update notification error:", err);
-        });
+          console.error('Async driver Builty update notification error:', err)
+        })
       }
     }
 
-    if (req.user.role === "worker") {
+    if (req.user.role === 'worker') {
       notifySupervisorBuiltyCreatedByWorker(
         targetSupervisorId,
         targetSupervisorModel,
         updatedBuilty,
-        req.user.name || req.user.username || "Worker",
-        true
+        req.user.name || req.user.username || 'Worker',
+        true,
       ).catch((err) => {
-        console.error("Async worker builty update notification error:", err);
-      });
+        console.error('Async worker builty update notification error:', err)
+      })
     }
     try {
       await logAction({
@@ -1140,16 +1171,16 @@ exports.updateBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        status: 'SUCCESS'
-      });
+        status: 'SUCCESS',
+      })
     } catch (logError) {
-      console.error("Audit log failed, but update succeeded:", logError);
+      console.error('Audit log failed, but update succeeded:', logError)
     }
     return res.status(200).json({
-      message: "Builty updated successfully",
+      message: 'Builty updated successfully',
       builty: updatedBuilty,
       trip: updatedTrip,
-    });
+    })
   } catch (error) {
     try {
       await logAction({
@@ -1163,20 +1194,20 @@ exports.updateBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        error: error.message
-      });
-    } catch (logErr) { }
+        error: error.message,
+      })
+    } catch (logErr) {}
     return res.status(500).json({
-      message: "Error updating builty",
+      message: 'Error updating builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 exports.dispatchBuilty = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
     const {
@@ -1215,36 +1246,36 @@ exports.dispatchBuilty = async (req, res) => {
       officeAdvance,
       partyAdvance,
       vehicleExpenseAmount,
-    } = req.body;
+    } = req.body
 
     if (loadingEmptyWeight === undefined || loadingLoadedWeight === undefined) {
       return res.status(400).json({
-        message: "loadingEmptyWeight and loadingLoadedWeight are required",
-      });
+        message: 'loadingEmptyWeight and loadingLoadedWeight are required',
+      })
     }
 
     if (!transportRateType) {
-      return res.status(400).json({ message: "transportRateType is required" });
+      return res.status(400).json({ message: 'transportRateType is required' })
     }
 
-    if (!["fixed", "per_ton", "per_quintal"].includes(transportRateType)) {
-      return res.status(400).json({ message: "Invalid transportRateType" });
+    if (!['fixed', 'per_ton', 'per_quintal'].includes(transportRateType)) {
+      return res.status(400).json({ message: 'Invalid transportRateType' })
     }
 
-    if (transportRateType !== "fixed") {
+    if (transportRateType !== 'fixed') {
       if (tareWeight === undefined || grossWeight === undefined) {
         return res.status(400).json({
-          message: "tareWeight and grossWeight are required when transportRateType is not fixed",
-        });
+          message: 'tareWeight and grossWeight are required when transportRateType is not fixed',
+        })
       }
     }
 
-    const builty = await Builty.findById(req.params.id);
+    const builty = await Builty.findById(req.params.id)
 
     if (!builty) {
-      return res.status(404).json({ message: "Builty not found" });
+      return res.status(404).json({ message: 'Builty not found' })
     }
-    const oldBuiltySnapshot = builty.toObject();
+    const oldBuiltySnapshot = builty.toObject()
 
     // if (builty.status !== "Created") {
     //   return res.status(400).json({
@@ -1252,104 +1283,104 @@ exports.dispatchBuilty = async (req, res) => {
     //   });
     // }
 
-    builty.loadingEmptyWeight = Number(loadingEmptyWeight);
-    builty.loadingLoadedWeight = Number(loadingLoadedWeight);
+    builty.loadingEmptyWeight = Number(loadingEmptyWeight)
+    builty.loadingLoadedWeight = Number(loadingLoadedWeight)
 
     if (loadingMaterialWeight !== undefined) {
-      builty.loadingMaterialWeight = Number(loadingMaterialWeight);
+      builty.loadingMaterialWeight = Number(loadingMaterialWeight)
     }
 
     if (advanceMode !== undefined) {
-      builty.advanceMode = advanceMode;
+      builty.advanceMode = advanceMode
     }
 
     if (advanceAmount !== undefined) {
-      builty.advanceAmount = Number(advanceAmount);
+      builty.advanceAmount = Number(advanceAmount)
     }
 
     if (advanceDieselLiters !== undefined) {
-      builty.advanceDieselLiters = Number(advanceDieselLiters);
+      builty.advanceDieselLiters = Number(advanceDieselLiters)
     }
 
     if (products !== undefined) {
       if (!Array.isArray(products) || products.length === 0) {
-        return res.status(400).json({ message: "products must be a non-empty array" });
+        return res.status(400).json({ message: 'products must be a non-empty array' })
       }
 
-      builty.products = products;
+      builty.products = products
     }
 
-    if (vehicleNumber !== undefined) builty.vehicleNumber = vehicleNumber;
-    if (dispatchDate !== undefined) builty.dispatchDate = dispatchDate;
+    if (vehicleNumber !== undefined) builty.vehicleNumber = vehicleNumber
+    if (dispatchDate !== undefined) builty.dispatchDate = dispatchDate
     if (startOdometerReading !== undefined) {
-      builty.startOdometerReading = Number(startOdometerReading);
+      builty.startOdometerReading = Number(startOdometerReading)
     }
 
-    builty.transportRateType = transportRateType;
+    builty.transportRateType = transportRateType
 
-    if (bagType !== undefined) builty.bagType = bagType;
-    if (weightPerBag !== undefined) builty.weightPerBag = Number(weightPerBag);
-    if (numberOfBags !== undefined) builty.numberOfBags = Number(numberOfBags);
+    if (bagType !== undefined) builty.bagType = bagType
+    if (weightPerBag !== undefined) builty.weightPerBag = Number(weightPerBag)
+    if (numberOfBags !== undefined) builty.numberOfBags = Number(numberOfBags)
 
-    if (tareWeight !== undefined) builty.tareWeight = Number(tareWeight);
-    if (tareWeightUnit !== undefined) builty.tareWeightUnit = tareWeightUnit;
+    if (tareWeight !== undefined) builty.tareWeight = Number(tareWeight)
+    if (tareWeightUnit !== undefined) builty.tareWeightUnit = tareWeightUnit
 
-    if (grossWeight !== undefined) builty.grossWeight = Number(grossWeight);
-    if (grossWeightUnit !== undefined) builty.grossWeightUnit = grossWeightUnit;
+    if (grossWeight !== undefined) builty.grossWeight = Number(grossWeight)
+    if (grossWeightUnit !== undefined) builty.grossWeightUnit = grossWeightUnit
 
-    if (netWeight !== undefined) builty.netWeight = Number(netWeight);
-    if (freightRate !== undefined) builty.freightRate = Number(freightRate);
-    if (freightRateUnit !== undefined) builty.freightRateUnit = freightRateUnit;
+    if (netWeight !== undefined) builty.netWeight = Number(netWeight)
+    if (freightRate !== undefined) builty.freightRate = Number(freightRate)
+    if (freightRateUnit !== undefined) builty.freightRateUnit = freightRateUnit
 
-    if (fareAmount !== undefined) builty.fareAmount = Number(fareAmount);
+    if (fareAmount !== undefined) builty.fareAmount = Number(fareAmount)
     if (fareAmountAdvance !== undefined) {
-      builty.fareAmountAdvance = Number(fareAmountAdvance);
+      builty.fareAmountAdvance = Number(fareAmountAdvance)
     }
 
     if (loadKataCharge !== undefined) {
-      builty.loadKataCharge = Number(loadKataCharge);
+      builty.loadKataCharge = Number(loadKataCharge)
     }
 
     if (loadingCharge !== undefined) {
-      builty.loadingCharge = Number(loadingCharge);
+      builty.loadingCharge = Number(loadingCharge)
     }
 
-    if (loadingStartDate !== undefined) builty.loadingStartDate = loadingStartDate;
-    if (loadingEndDate !== undefined) builty.loadingEndDate = loadingEndDate;
+    if (loadingStartDate !== undefined) builty.loadingStartDate = loadingStartDate
+    if (loadingEndDate !== undefined) builty.loadingEndDate = loadingEndDate
 
-    const advBhadaMode = advanceBhadaPaymentMode || req.body["ADVANCE BHADA PAYMENT MODE"];
-    if (advBhadaMode !== undefined) builty.advanceBhadaPaymentMode = advBhadaMode;
+    const advBhadaMode = advanceBhadaPaymentMode || req.body['ADVANCE BHADA PAYMENT MODE']
+    if (advBhadaMode !== undefined) builty.advanceBhadaPaymentMode = advBhadaMode
 
-    const recBhadaMode = receivedBhadaPaymentMode || req.body["RECEIVED BHADA PAYMENT MODE"];
-    if (recBhadaMode !== undefined) builty.receivedBhadaPaymentMode = recBhadaMode;
+    const recBhadaMode = receivedBhadaPaymentMode || req.body['RECEIVED BHADA PAYMENT MODE']
+    if (recBhadaMode !== undefined) builty.receivedBhadaPaymentMode = recBhadaMode
 
-    if (driverBhatta !== undefined && driverBhatta !== "") {
-      builty.driverBhatta = driverBhatta === null ? null : Number(driverBhatta);
+    if (driverBhatta !== undefined && driverBhatta !== '') {
+      builty.driverBhatta = driverBhatta === null ? null : Number(driverBhatta)
     }
 
     const hasAdvanceFields =
       driverAdvanceType !== undefined ||
       vehicleExpenseAmount !== undefined ||
       officeAdvance !== undefined ||
-      partyAdvance !== undefined;
+      partyAdvance !== undefined
 
     if (hasAdvanceFields) {
       const normalizedAdvance = normalizeDriverAdvanceFields(
         { driverAdvanceType, vehicleExpenseAmount, officeAdvance, partyAdvance },
-        builty
-      );
-      builty.driverAdvanceType = normalizedAdvance.driverAdvanceType;
-      builty.vehicleExpenseAmount = normalizedAdvance.vehicleExpenseAmount;
-      builty.officeAdvance = normalizedAdvance.officeAdvance;
-      builty.partyAdvance = normalizedAdvance.partyAdvance;
+        builty,
+      )
+      builty.driverAdvanceType = normalizedAdvance.driverAdvanceType
+      builty.vehicleExpenseAmount = normalizedAdvance.vehicleExpenseAmount
+      builty.officeAdvance = normalizedAdvance.officeAdvance
+      builty.partyAdvance = normalizedAdvance.partyAdvance
     }
 
-    builty.status = "Dispatched";
+    builty.status = 'Dispatched'
 
     const trip = await Trip.findOne({
       builtyIds: builty._id,
-      status: "in-progress",
-    });
+      status: 'in-progress',
+    })
 
     if (trip) {
       await Trip.findByIdAndUpdate(
@@ -1362,40 +1393,40 @@ exports.dispatchBuilty = async (req, res) => {
             ...(loadingEndDate && { loadingEndDate }),
           },
         },
-        { new: true }
-      );
+        { new: true },
+      )
     }
 
-    const updatedBuilty = await builty.save();
+    const updatedBuilty = await builty.save()
 
-    if (["driver", "worker"].includes(req.user.role)) {
+    if (['driver', 'worker'].includes(req.user.role)) {
       notifySupervisorBuiltyDispatched(
         builty.supervisorId,
         builty.supervisorModel,
         updatedBuilty,
         req.user.role,
-        req.user.name || req.user.username || req.user.role
+        req.user.name || req.user.username || req.user.role,
       ).catch((err) => {
-        console.error("Async supervisor dispatch notification error:", err);
-      });
+        console.error('Async supervisor dispatch notification error:', err)
+      })
     }
 
     await syncBuiltyAutoExpenses({
       builty,
       body: req.body,
-      allowedTypes: ["loading"],
-      trip: trip
-    });
+      allowedTypes: ['loading'],
+      trip: trip,
+    })
     //
     if (hasAdvanceFields) {
-      const newAmount = Number(builty.vehicleExpenseAmount);
-      const builtyId = req.params.id;
-      const tripId = trip ? trip._id : null;
+      const newAmount = Number(builty.vehicleExpenseAmount)
+      const builtyId = req.params.id
+      const tripId = trip ? trip._id : null
 
-      const query = { builtyId, type: 'DEPOSIT' };
-      if (tripId) query.tripId = tripId;
+      const query = { builtyId, type: 'DEPOSIT' }
+      if (tripId) query.tripId = tripId
 
-      const existingEntry = await WalletLedger.findOne(query).sort({ createdAt: 1 });
+      const existingEntry = await WalletLedger.findOne(query).sort({ createdAt: 1 })
 
       if (existingEntry) {
         if (existingEntry.amount !== newAmount) {
@@ -1403,8 +1434,8 @@ exports.dispatchBuilty = async (req, res) => {
             tripId: tripId,
             builtyId: builtyId,
             newAmount: newAmount,
-            actionBy: req.user.id
-          });
+            actionBy: req.user.id,
+          })
         }
       }
     }
@@ -1423,15 +1454,15 @@ exports.dispatchBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        status: 'SUCCESS'
-      });
+        status: 'SUCCESS',
+      })
     } catch (logError) {
-      console.error("Audit log failed for dispatch:", logError);
+      console.error('Audit log failed for dispatch:', logError)
     }
     return res.status(200).json({
-      message: "Builty dispatched successfully",
+      message: 'Builty dispatched successfully',
       builty,
-    });
+    })
   } catch (error) {
     try {
       await logAction({
@@ -1445,20 +1476,20 @@ exports.dispatchBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        error: error.message
-      });
-    } catch (logErr) { }
+        error: error.message,
+      })
+    } catch (logErr) {}
     return res.status(500).json({
-      message: "Error dispatching builty",
+      message: 'Error dispatching builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 exports.completeBuilty = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
     const {
@@ -1468,89 +1499,89 @@ exports.completeBuilty = async (req, res) => {
       paymentCutAmount,
       endOdometerReading,
       unLoadingCharge,
-      unLoadKataCharge
-    } = req.body;
+      unLoadKataCharge,
+    } = req.body
 
     if (deliveryLoadedWeight === undefined || deliveryEmptyWeight === undefined) {
       return res.status(400).json({
-        message: "deliveryLoadedWeight and deliveryEmptyWeight are required",
-      });
+        message: 'deliveryLoadedWeight and deliveryEmptyWeight are required',
+      })
     }
 
-    const builty = await Builty.findById(req.params.id);
+    const builty = await Builty.findById(req.params.id)
 
     if (!builty) {
-      return res.status(404).json({ message: "Builty not found" });
+      return res.status(404).json({ message: 'Builty not found' })
     }
 
-
-    if (builty.status !== "Dispatched") {
+    if (builty.status !== 'Dispatched') {
       return res.status(400).json({
-        message: "Only dispatched builty can be completed",
-      });
+        message: 'Only dispatched builty can be completed',
+      })
     }
 
-    const deliveryMaterialWeight =
-      Number(deliveryLoadedWeight) - Number(deliveryEmptyWeight);
+    const deliveryMaterialWeight = Number(deliveryLoadedWeight) - Number(deliveryEmptyWeight)
 
-    const loadingMaterialWeight = Number(builty.loadingMaterialWeight || 0);
+    const loadingMaterialWeight = Number(builty.loadingMaterialWeight || 0)
 
-    const weightDifference = loadingMaterialWeight - deliveryMaterialWeight;
+    const weightDifference = loadingMaterialWeight - deliveryMaterialWeight
 
-    const allowedDiscountWeight = Number(builty.discountWeight || 0);
+    const allowedDiscountWeight = Number(builty.discountWeight || 0)
 
-    const isLessDelivered = weightDifference > allowedDiscountWeight;
+    const isLessDelivered = weightDifference > allowedDiscountWeight
 
-    if (isLessDelivered && deliveryStatus !== "Less Delivered") {
+    if (isLessDelivered && deliveryStatus !== 'Less Delivered') {
       return res.status(400).json({
         message:
-          "deliveryStatus must be Less Delivered because material delivered is less than allowed discount weight",
+          'deliveryStatus must be Less Delivered because material delivered is less than allowed discount weight',
         loadingMaterialWeight,
         deliveryMaterialWeight,
         weightDifference,
         allowedDiscountWeight,
-      });
+      })
     }
-    const oldBuiltySnapshot = builty.toObject();
-    builty.deliveryLoadedWeight = Number(deliveryLoadedWeight);
-    builty.deliveryEmptyWeight = Number(deliveryEmptyWeight);
-    builty.deliveryMaterialWeight = deliveryMaterialWeight;
-    builty.weightDifference = weightDifference;
+    const oldBuiltySnapshot = builty.toObject()
+    builty.deliveryLoadedWeight = Number(deliveryLoadedWeight)
+    builty.deliveryEmptyWeight = Number(deliveryEmptyWeight)
+    builty.deliveryMaterialWeight = deliveryMaterialWeight
+    builty.weightDifference = weightDifference
 
-    builty.deliveryStatus = isLessDelivered ? "Less Delivered" : "Delivered";
-    builty.paymentCutAmount = Number(paymentCutAmount || 0);
-    builty.isLessDelivered = isLessDelivered;
-    builty.endOdometerReading = endOdometerReading;
-    builty.unLoadingCharge = unLoadingCharge !== undefined ? Number(unLoadingCharge) : builty.unLoadingCharge;
-    builty.unLoadKataCharge = unLoadKataCharge !== undefined ? Number(unLoadKataCharge) : builty.unLoadKataCharge;
+    builty.deliveryStatus = isLessDelivered ? 'Less Delivered' : 'Delivered'
+    builty.paymentCutAmount = Number(paymentCutAmount || 0)
+    builty.isLessDelivered = isLessDelivered
+    builty.endOdometerReading = endOdometerReading
+    builty.unLoadingCharge =
+      unLoadingCharge !== undefined ? Number(unLoadingCharge) : builty.unLoadingCharge
+    builty.unLoadKataCharge =
+      unLoadKataCharge !== undefined ? Number(unLoadKataCharge) : builty.unLoadKataCharge
 
-    builty.status = "Completed";
-    builty.completedAt = new Date();
+    builty.status = 'Completed'
+    builty.completedAt = new Date()
 
     const trip = await Trip.findOne({
       $or: [{ builtyIds: builty._id }, { builtyId: builty._id }],
-    });
+    })
 
-    const updatedBuilty = await builty.save();
+    const updatedBuilty = await builty.save()
 
-    if (["driver", "worker"].includes(req.user.role)) {
+    if (['driver', 'worker'].includes(req.user.role)) {
       notifySupervisorBuiltyCompleted(
         builty.supervisorId,
         builty.supervisorModel,
         updatedBuilty,
         req.user.role,
-        req.user.name || req.user.username || req.user.role
+        req.user.name || req.user.username || req.user.role,
       ).catch((err) => {
-        console.error("Async supervisor complete notification error:", err);
-      });
+        console.error('Async supervisor complete notification error:', err)
+      })
     }
 
     await syncBuiltyAutoExpenses({
       builty,
       body: req.body,
-      allowedTypes: ["unloading"],
+      allowedTypes: ['unloading'],
       trip,
-    });
+    })
 
     try {
       await logAction({
@@ -1565,15 +1596,15 @@ exports.completeBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        status: 'SUCCESS'
-      });
+        status: 'SUCCESS',
+      })
     } catch (logError) {
-      console.error("Audit log failed for completion:", logError);
+      console.error('Audit log failed for completion:', logError)
     }
     return res.status(200).json({
-      message: "Builty completed successfully",
+      message: 'Builty completed successfully',
       builty,
-    });
+    })
   } catch (error) {
     try {
       await logAction({
@@ -1587,54 +1618,54 @@ exports.completeBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        error: error.message
-      });
-    } catch (logErr) { }
+        error: error.message,
+      })
+    } catch (logErr) {}
     return res.status(500).json({
-      message: "Error completing builty",
+      message: 'Error completing builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 exports.cancelBuilty = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
-    const { cancelReason } = req.body;
+    const { cancelReason } = req.body
 
-    const builty = await Builty.findById(req.params.id);
+    const builty = await Builty.findById(req.params.id)
 
     if (!builty) {
-      return res.status(404).json({ message: "Builty not found" });
+      return res.status(404).json({ message: 'Builty not found' })
     }
 
-    const oldBuiltySnapshot = builty.toObject();
+    const oldBuiltySnapshot = builty.toObject()
 
-    if (builty.status === "Completed") {
+    if (builty.status === 'Completed') {
       return res.status(400).json({
-        message: "Completed builty cannot be cancelled",
-      });
+        message: 'Completed builty cannot be cancelled',
+      })
     }
 
-    builty.status = "Cancelled";
-    builty.cancelReason = cancelReason;
-    builty.cancelledAt = new Date();
+    builty.status = 'Cancelled'
+    builty.cancelReason = cancelReason
+    builty.cancelledAt = new Date()
 
-    await builty.save();
+    await builty.save()
 
-    if (["driver", "worker"].includes(req.user.role)) {
+    if (['driver', 'worker'].includes(req.user.role)) {
       notifySupervisorBuiltyCancelled(
         builty.supervisorId,
         builty.supervisorModel,
         builty,
         req.user.role,
-        req.user.name || req.user.username || req.user.role
+        req.user.name || req.user.username || req.user.role,
       ).catch((err) => {
-        console.error("Async supervisor cancel notification error:", err);
-      });
+        console.error('Async supervisor cancel notification error:', err)
+      })
     }
 
     await syncBuiltyAutoExpenses({
@@ -1643,28 +1674,28 @@ exports.cancelBuilty = async (req, res) => {
         loadingCharge: 0,
         loadKataCharge: 0,
       },
-      allowedTypes: ["loading"],
-    });
+      allowedTypes: ['loading'],
+    })
 
     const trip = await Trip.findOneAndUpdate(
       {
         builtyId: builty._id,
-        status: "in-progress",
+        status: 'in-progress',
       },
       {
         $set: {
-          status: "cancelled",
+          status: 'cancelled',
         },
       },
       {
         new: true,
-      }
-    );
+      },
+    )
 
     if (builty.vehicleId) {
       await VehicleMaster.findByIdAndUpdate(builty.vehicleId, {
         isAssigned: false,
-      });
+      })
     }
 
     if (builty.driverId) {
@@ -1674,7 +1705,7 @@ exports.cancelBuilty = async (req, res) => {
           deviceId: null,
           currentTripId: null,
         },
-      });
+      })
     }
 
     try {
@@ -1690,17 +1721,17 @@ exports.cancelBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        status: 'SUCCESS'
-      });
+        status: 'SUCCESS',
+      })
     } catch (logError) {
-      console.error("Audit log failed for cancel:", logError);
+      console.error('Audit log failed for cancel:', logError)
     }
 
     return res.status(200).json({
-      message: "Builty cancelled successfully",
+      message: 'Builty cancelled successfully',
       builty,
       trip,
-    });
+    })
   } catch (error) {
     try {
       await logAction({
@@ -1714,20 +1745,20 @@ exports.cancelBuilty = async (req, res) => {
         userAgent: req.headers['user-agent'],
         apiEndpoint: req.originalUrl,
         requestMethod: req.method,
-        error: error.message
-      });
-    } catch (logErr) { }
+        error: error.message,
+      })
+    } catch (logErr) {}
     return res.status(500).json({
-      message: "Error cancelling builty",
+      message: 'Error cancelling builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 exports.getBuiltys = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
     const {
@@ -1752,243 +1783,253 @@ exports.getBuiltys = async (req, res) => {
       bookingMode,
       vehicleOwnership,
       advanceMode,
-    } = req.query;
+    } = req.query
 
-    const query = {};
+    const query = {}
 
-    if (req.user.role === "user" || req.user.role === "worker") {
-      query.supervisorId = (req.user.role === 'worker' ? req.user.supervisor : req.user.id);
-    } else if (req.user.role === "worker") {
-      query.supervisorId = req.user.supervisor;
-    } else if (req.user.role === "driver") {
-      query.driverId = req.user.id;
+    if (req.user.role === 'user' || req.user.role === 'worker') {
+      query.supervisorId = req.user.role === 'worker' ? req.user.supervisor : req.user.id
+    } else if (req.user.role === 'worker') {
+      query.supervisorId = req.user.supervisor
+    } else if (req.user.role === 'driver') {
+      query.driverId = req.user.id
     }
 
-    if (supervisorModel) query.supervisorModel = supervisorModel;
-    if (status) query.status = status;
+    if (supervisorModel) query.supervisorModel = supervisorModel
+    if (status) query.status = status
 
-    if (consignerId) query.consignerId = consignerId;
-    if (consigneeId) query.consigneeId = consigneeId;
-    if (vehicleId) query.vehicleId = vehicleId;
-    if (transporterId) query.transporterId = transporterId;
-    if (commissionAgentId) query.commissionAgentId = commissionAgentId;
-    if (driverId) query.driverId = driverId;
-    if (workerId) query.workerId = workerId;
-    if (createdBy) query.createdBy = createdBy;
+    if (consignerId) query.consignerId = consignerId
+    if (consigneeId) query.consigneeId = consigneeId
+    if (vehicleId) query.vehicleId = vehicleId
+    if (transporterId) query.transporterId = transporterId
+    if (commissionAgentId) query.commissionAgentId = commissionAgentId
+    if (driverId) query.driverId = driverId
+    if (workerId) query.workerId = workerId
+    if (createdBy) query.createdBy = createdBy
 
-    if (bookingMode) query.bookingMode = bookingMode;
-    if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership;
-    if (advanceMode) query.advanceMode = advanceMode;
+    if (bookingMode) query.bookingMode = bookingMode
+    if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership
+    if (advanceMode) query.advanceMode = advanceMode
 
     if (startDate && endDate) {
       query.date = {
         $gte: new Date(startDate),
         $lte: new Date(new Date(endDate).setHours(23, 59, 59, 999)),
-      };
+      }
     }
 
     if (search) {
       query.$or = [
-        { tpNo: { $regex: search, $options: "i" } },
-        { consignerName: { $regex: search, $options: "i" } },
-        { consigneeName: { $regex: search, $options: "i" } },
-        { vehicleNumber: { $regex: search, $options: "i" } },
-        { destinationLocation: { $regex: search, $options: "i" } },
-      ];
+        { tpNo: { $regex: search, $options: 'i' } },
+        { consignerName: { $regex: search, $options: 'i' } },
+        { consigneeName: { $regex: search, $options: 'i' } },
+        { vehicleNumber: { $regex: search, $options: 'i' } },
+        { destinationLocation: { $regex: search, $options: 'i' } },
+      ]
     }
 
     const builtys = await Builty.find(query)
-      .populate("consignerId", "name contactNumber contactPerson")
-      .populate("consigneeId", "name contactNumber contactPerson")
-      .populate("vehicleId", "vehicleNumber categoryId make grossVehicleWeight")
-      .populate("transporterId", "transporterName contactPerson contactNumber")
-      .populate("commissionAgentId", "name contactNumber contactPerson")
-      .populate("driverId", "name contactNumber")
-      .populate("pickupLocationId", "locationName latitude longitude")
-      .populate("destinationLocationId", "locationName latitude longitude")
-      .populate("vendorId", "vendorName contactPerson contactNumber")
-      .populate("invoice")
+      .populate('consignerId', 'name contactNumber contactPerson')
+      .populate('consigneeId', 'name contactNumber contactPerson')
+      .populate('vehicleId', 'vehicleNumber categoryId make grossVehicleWeight')
+      .populate('transporterId', 'transporterName contactPerson contactNumber')
+      .populate('commissionAgentId', 'name contactNumber contactPerson')
+      .populate('driverId', 'name contactNumber')
+      .populate('pickupLocationId', 'locationName latitude longitude')
+      .populate('destinationLocationId', 'locationName latitude longitude')
+      .populate('vendorId', 'vendorName contactPerson contactNumber')
+      .populate('invoice')
       .sort({ createdAt: -1 })
       .skip((Number(page) - 1) * Number(limit))
       .limit(Number(limit))
-      .lean();
+      .lean()
 
-    const total = await Builty.countDocuments(query);
+    const total = await Builty.countDocuments(query)
     const builtysWithLedger = await Promise.all(
       builtys.map(async (builty) => {
-        const summary = await getLedgerSummaryByBuilty(builty._id);
+        const summary = await getLedgerSummaryByBuilty(builty._id)
         const trip = await Trip.findOne({
-          $or: [
-            { builtyId: builty._id },
-            { builtyIds: builty._id }
-          ]
-        }).select("_id tripId loadingStartDate loadingEndDate").lean();
+          $or: [{ builtyId: builty._id }, { builtyIds: builty._id }],
+        })
+          .select('_id tripId loadingStartDate loadingEndDate')
+          .lean()
         return {
           ...builty,
           ...summary,
           tripId: trip ? trip._id : null,
-          uniqueTripId: trip ? (trip.tripId || "N/A") : null,
-          loadingStartDate: trip ? (trip.loadingStartDate || null) : null,
-          loadingEndDate: trip ? (trip.loadingEndDate || null) : null
-
-        };
-      })
-    );
+          uniqueTripId: trip ? trip.tripId || 'N/A' : null,
+          loadingStartDate: trip ? trip.loadingStartDate || null : null,
+          loadingEndDate: trip ? trip.loadingEndDate || null : null,
+        }
+      }),
+    )
     return res.status(200).json({
-      message: "Builtys fetched successfully",
+      message: 'Builtys fetched successfully',
       total,
       page: Number(page),
       limit: Number(limit),
       builtys: builtysWithLedger,
-    });
+    })
   } catch (error) {
     return res.status(500).json({
-      message: "Error fetching builtys",
+      message: 'Error fetching builtys',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 const fetchDriverRunningTrip = async (driverId) => {
-  const driverDoc = await Driver.findById(driverId).select("currentTripId").lean();
+  const driverDoc = await Driver.findById(driverId).select('currentTripId').lean()
   if (driverDoc?.currentTripId) {
     const trip = await Trip.findById(driverDoc.currentTripId)
-      .select("_id tripId builtyId builtyIds status loadingStartDate loadingEndDate")
-      .lean();
-    if (trip) return trip;
+      .select('_id tripId builtyId builtyIds status loadingStartDate loadingEndDate')
+      .lean()
+    if (trip) return trip
   }
-  return await Trip.findOne({ driverId, status: "in-progress" })
+  return await Trip.findOne({ driverId, status: 'in-progress' })
     .sort({ createdAt: -1 })
-    .select("_id tripId builtyId builtyIds status loadingStartDate loadingEndDate")
-    .lean();
-};
+    .select('_id tripId builtyId builtyIds status loadingStartDate loadingEndDate')
+    .lean()
+}
 
 const buildDriverBuiltyQuery = async (queryParams, targetDriverId) => {
   const {
-    search, status, startDate, endDate,
-    consignerId, consigneeId, vehicleId, transporterId,
-    commissionAgentId, workerId, createdBy,
-    bookingMode, vehicleOwnership, advanceMode
-  } = queryParams;
+    search,
+    status,
+    startDate,
+    endDate,
+    consignerId,
+    consigneeId,
+    vehicleId,
+    transporterId,
+    commissionAgentId,
+    workerId,
+    createdBy,
+    bookingMode,
+    vehicleOwnership,
+    advanceMode,
+  } = queryParams
 
-  const query = { driverId: targetDriverId };
-  if (consignerId) query.consignerId = consignerId;
-  if (consigneeId) query.consigneeId = consigneeId;
-  if (vehicleId) query.vehicleId = vehicleId;
-  if (transporterId) query.transporterId = transporterId;
-  if (commissionAgentId) query.commissionAgentId = commissionAgentId;
-  if (workerId) query.workerId = workerId;
-  if (createdBy) query.createdBy = createdBy;
-  if (bookingMode) query.bookingMode = bookingMode;
-  if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership;
-  if (advanceMode) query.advanceMode = advanceMode;
+  const query = { driverId: targetDriverId }
+  if (consignerId) query.consignerId = consignerId
+  if (consigneeId) query.consigneeId = consigneeId
+  if (vehicleId) query.vehicleId = vehicleId
+  if (transporterId) query.transporterId = transporterId
+  if (commissionAgentId) query.commissionAgentId = commissionAgentId
+  if (workerId) query.workerId = workerId
+  if (createdBy) query.createdBy = createdBy
+  if (bookingMode) query.bookingMode = bookingMode
+  if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership
+  if (advanceMode) query.advanceMode = advanceMode
 
   if (startDate && endDate) {
     query.date = {
       $gte: new Date(startDate),
       $lte: new Date(new Date(endDate).setHours(23, 59, 59, 999)),
-    };
+    }
   }
 
   if (search) {
-    const searchRegex = { $regex: search, $options: "i" };
+    const searchRegex = { $regex: search, $options: 'i' }
     query.$or = [
       { tpNo: searchRegex },
       { consignerName: searchRegex },
       { consigneeName: searchRegex },
       { vehicleNumber: searchRegex },
       { destinationLocation: searchRegex },
-    ];
+    ]
   }
 
-  let activeTrip = null;
-  if (status && status.toLowerCase() !== "all") {
-    query.status = { $regex: `^${status}$`, $options: "i" };
+  let activeTrip = null
+  if (status && status.toLowerCase() !== 'all') {
+    query.status = { $regex: `^${status}$`, $options: 'i' }
   } else if (!status) {
-    activeTrip = await fetchDriverRunningTrip(targetDriverId);
-    let runningTripBuiltyIds = [];
+    activeTrip = await fetchDriverRunningTrip(targetDriverId)
+    let runningTripBuiltyIds = []
     if (activeTrip) {
-      if (activeTrip.builtyId) runningTripBuiltyIds.push(activeTrip.builtyId.toString());
+      if (activeTrip.builtyId) runningTripBuiltyIds.push(activeTrip.builtyId.toString())
       if (Array.isArray(activeTrip.builtyIds)) {
-        activeTrip.builtyIds.forEach((id) => id && runningTripBuiltyIds.push(id.toString()));
+        activeTrip.builtyIds.forEach((id) => id && runningTripBuiltyIds.push(id.toString()))
       }
     }
 
     if (runningTripBuiltyIds.length > 0) {
-      query._id = { $in: runningTripBuiltyIds };
+      query._id = { $in: runningTripBuiltyIds }
     }
 
     const dispatchedCount = await Builty.countDocuments({
       ...query,
-      status: { $regex: "^Dispatched$", $options: "i" }
-    });
+      status: { $regex: '^Dispatched$', $options: 'i' },
+    })
 
-    query.status = dispatchedCount > 0 ? { $regex: "^Dispatched$", $options: "i" } : { $regex: "^Created$", $options: "i" };
+    query.status =
+      dispatchedCount > 0
+        ? { $regex: '^Dispatched$', $options: 'i' }
+        : { $regex: '^Created$', $options: 'i' }
   }
 
-  return { query, activeTrip };
-};
+  return { query, activeTrip }
+}
 
 const fetchPopulatedBuiltys = (query, page, limit) => {
   return Builty.find(query)
-    .populate("consignerId", "name contactNumber contactPerson")
-    .populate("consigneeId", "name contactNumber contactPerson")
-    .populate("vehicleId", "vehicleNumber categoryId make grossVehicleWeight")
-    .populate("transporterId", "transporterName contactPerson contactNumber")
-    .populate("commissionAgentId", "name contactNumber contactPerson")
-    .populate("driverId", "name contactNumber")
-    .populate("pickupLocationId", "locationName latitude longitude")
-    .populate("destinationLocationId", "locationName latitude longitude")
-    .populate("vendorId", "vendorName contactPerson contactNumber")
-    .populate("invoice")
+    .populate('consignerId', 'name contactNumber contactPerson')
+    .populate('consigneeId', 'name contactNumber contactPerson')
+    .populate('vehicleId', 'vehicleNumber categoryId make grossVehicleWeight')
+    .populate('transporterId', 'transporterName contactPerson contactNumber')
+    .populate('commissionAgentId', 'name contactNumber contactPerson')
+    .populate('driverId', 'name contactNumber')
+    .populate('pickupLocationId', 'locationName latitude longitude')
+    .populate('destinationLocationId', 'locationName latitude longitude')
+    .populate('vendorId', 'vendorName contactPerson contactNumber')
+    .populate('invoice')
     .sort({ createdAt: -1 })
     .skip((page - 1) * limit)
     .limit(limit)
-    .lean();
-};
+    .lean()
+}
 
 const enrichBuiltysWithTripAndLedger = async (builtys, activeTrip) => {
-  if (!builtys || builtys.length === 0) return [];
-  const builtyIds = builtys.map((b) => b._id);
-  const tripMap = new Map();
+  if (!builtys || builtys.length === 0) return []
+  const builtyIds = builtys.map((b) => b._id)
+  const tripMap = new Map()
 
   if (activeTrip) {
     const activeTripInfo = {
       tripId: activeTrip._id,
-      uniqueTripId: activeTrip.tripId || "N/A",
+      uniqueTripId: activeTrip.tripId || 'N/A',
       loadingStartDate: activeTrip.loadingStartDate || null,
       loadingEndDate: activeTrip.loadingEndDate || null,
-    };
-    if (activeTrip.builtyId) tripMap.set(activeTrip.builtyId.toString(), activeTripInfo);
+    }
+    if (activeTrip.builtyId) tripMap.set(activeTrip.builtyId.toString(), activeTripInfo)
     if (Array.isArray(activeTrip.builtyIds)) {
-      activeTrip.builtyIds.forEach((id) => id && tripMap.set(id.toString(), activeTripInfo));
+      activeTrip.builtyIds.forEach((id) => id && tripMap.set(id.toString(), activeTripInfo))
     }
   }
 
-  const missingBuiltyIds = builtyIds.filter((id) => !tripMap.has(id.toString()));
+  const missingBuiltyIds = builtyIds.filter((id) => !tripMap.has(id.toString()))
   if (missingBuiltyIds.length > 0) {
     const extraTrips = await Trip.find({
-      $or: [
-        { builtyId: { $in: missingBuiltyIds } },
-        { builtyIds: { $in: missingBuiltyIds } }
-      ]
-    }).select("_id tripId loadingStartDate loadingEndDate builtyId builtyIds").lean();
+      $or: [{ builtyId: { $in: missingBuiltyIds } }, { builtyIds: { $in: missingBuiltyIds } }],
+    })
+      .select('_id tripId loadingStartDate loadingEndDate builtyId builtyIds')
+      .lean()
 
     extraTrips.forEach((t) => {
       const tripInfo = {
         tripId: t._id,
-        uniqueTripId: t.tripId || "N/A",
+        uniqueTripId: t.tripId || 'N/A',
         loadingStartDate: t.loadingStartDate || null,
         loadingEndDate: t.loadingEndDate || null,
-      };
-      if (t.builtyId) tripMap.set(t.builtyId.toString(), tripInfo);
-      if (Array.isArray(t.builtyIds)) {
-        t.builtyIds.forEach((bId) => bId && tripMap.set(bId.toString(), tripInfo));
       }
-    });
+      if (t.builtyId) tripMap.set(t.builtyId.toString(), tripInfo)
+      if (Array.isArray(t.builtyIds)) {
+        t.builtyIds.forEach((bId) => bId && tripMap.set(bId.toString(), tripInfo))
+      }
+    })
   }
 
-  const ledgerSummaries = await Promise.all(builtys.map((b) => getLedgerSummaryByBuilty(b._id)));
+  const ledgerSummaries = await Promise.all(builtys.map((b) => getLedgerSummaryByBuilty(b._id)))
 
   return builtys.map((builty, idx) => ({
     ...builty,
@@ -1999,89 +2040,88 @@ const enrichBuiltysWithTripAndLedger = async (builtys, activeTrip) => {
       loadingStartDate: null,
       loadingEndDate: null,
     }),
-  }));
-};
+  }))
+}
 
 exports.getDriverBuiltys = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
-    const targetDriverId = req.user.role === "driver" ? req.user.id : (req.query.driverId || null);
+    const targetDriverId = req.user.role === 'driver' ? req.user.id : req.query.driverId || null
     if (!targetDriverId) {
-      return res.status(400).json({ success: false, message: "driverId is required" });
+      return res.status(400).json({ success: false, message: 'driverId is required' })
     }
 
-    const { query, activeTrip } = await buildDriverBuiltyQuery(req.query, targetDriverId);
-    const pageNum = Math.max(1, Number(req.query.page || 1));
-    const limitNum = Math.max(1, Number(req.query.limit || 10));
+    const { query, activeTrip } = await buildDriverBuiltyQuery(req.query, targetDriverId)
+    const pageNum = Math.max(1, Number(req.query.page || 1))
+    const limitNum = Math.max(1, Number(req.query.limit || 10))
 
     const [builtys, total] = await Promise.all([
       fetchPopulatedBuiltys(query, pageNum, limitNum),
       Builty.countDocuments(query),
-    ]);
+    ])
 
-    const builtysWithLedger = await enrichBuiltysWithTripAndLedger(builtys, activeTrip);
+    const builtysWithLedger = await enrichBuiltysWithTripAndLedger(builtys, activeTrip)
 
     return res.status(200).json({
       success: true,
-      message: "Driver builtys fetched successfully",
+      message: 'Driver builtys fetched successfully',
       total,
       page: pageNum,
       limit: limitNum,
       builtys: builtysWithLedger,
-    });
+    })
   } catch (error) {
-    console.error("Error fetching driver builtys:", error);
+    console.error('Error fetching driver builtys:', error)
     return res.status(500).json({
       success: false,
-      message: "Error fetching driver builtys",
+      message: 'Error fetching driver builtys',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 exports.getBuiltyById = async (req, res) => {
   try {
     const builty = await Builty.findById(req.params.id)
-      .populate("vehicleId", "vehicleNumber categoryId make grossVehicleWeight")
-      .populate("transporterId", "transporterName contactPerson contactNumber")
-      .populate("commissionAgentId", "name contactNumber contactPerson")
-      .populate("consignerId", "name contactNumber contactPerson")
-      .populate("consigneeId", "name contactNumber contactPerson")
-      .populate("driverId", "name contactNumber")
-      .populate("pickupLocationId", "locationName latitude longitude")
-      .populate("destinationLocationId", "locationName latitude longitude")
-      .populate("vendorId", "vendorName contactPerson contactNumber")
-      .lean();
+      .populate('vehicleId', 'vehicleNumber categoryId make grossVehicleWeight')
+      .populate('transporterId', 'transporterName contactPerson contactNumber')
+      .populate('commissionAgentId', 'name contactNumber contactPerson')
+      .populate('consignerId', 'name contactNumber contactPerson')
+      .populate('consigneeId', 'name contactNumber contactPerson')
+      .populate('driverId', 'name contactNumber')
+      .populate('pickupLocationId', 'locationName latitude longitude')
+      .populate('destinationLocationId', 'locationName latitude longitude')
+      .populate('vendorId', 'vendorName contactPerson contactNumber')
+      .lean()
 
     if (!builty) {
-      return res.status(404).json({ message: "Builty not found" });
+      return res.status(404).json({ message: 'Builty not found' })
     }
 
     const trip = await Trip.findOne({
-      $or: [
-        { builtyId: builty._id },
-        { builtyIds: builty._id }
-      ]
-    }).select("_id tripId").lean();
+      $or: [{ builtyId: builty._id }, { builtyIds: builty._id }],
+    })
+      .select('_id tripId')
+      .lean()
 
     return res.status(200).json({
-      message: "Builty fetched successfully",
+      message: 'Builty fetched successfully',
       builty: {
         ...builty,
         tripId: trip ? trip._id : null,
-        uniqueTripId: trip ? (trip.tripId || "N/A") : null
+        uniqueTripId: trip ? trip.tripId || 'N/A' : null,
       },
-    });
+    })
   } catch (error) {
     return res.status(500).json({
-      message: "Error fetching builty",
+      message: 'Error fetching builty',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 const handleVendorAssignment = async ({
   vendorId,
@@ -2100,151 +2140,150 @@ const handleVendorAssignment = async ({
       vehicleId: vehicleId || null,
       driverId: driverId || null,
       supervisorId,
-      description: description || "",
-      createdBy: "supervisor",
-      vendorAction: "Pending"
-    });
+      description: description || '',
+      createdBy: 'supervisor',
+      vendorAction: 'Pending',
+    })
   } catch (err) {
-    console.error("Error creating vendor log entry:", err);
+    console.error('Error creating vendor log entry:', err)
   }
-};
+}
 
 exports.getMiniBuiltysRollWise = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
-    const {
-      page = 1,
-      limit = 10,
-      search,
-    } = req.query;
-    const query = {};
+    const { page = 1, limit = 10, search } = req.query
+    const query = {}
 
-    if (req.user.role === "user" || req.user.role === "worker") {
-      query.supervisorId = (req.user.role === 'worker' ? req.user.supervisor : req.user.id);
-    } else if (req.user.role === "worker") {
-      query.supervisorId = req.user.supervisor;
-    } else if (req.user.role === "driver") {
-      query.driverId = req.user.id;
+    if (req.user.role === 'user' || req.user.role === 'worker') {
+      query.supervisorId = req.user.role === 'worker' ? req.user.supervisor : req.user.id
+    } else if (req.user.role === 'worker') {
+      query.supervisorId = req.user.supervisor
+    } else if (req.user.role === 'driver') {
+      query.driverId = req.user.id
     }
 
     if (search && search.trim()) {
-      const searchRegex = { $regex: search.trim(), $options: "i" };
+      const searchRegex = { $regex: search.trim(), $options: 'i' }
 
       const [matchingDrivers, matchingVehicles] = await Promise.all([
-        Driver.find({ name: searchRegex }).select("_id").lean(),
+        Driver.find({ name: searchRegex }).select('_id').lean(),
         VehicleMaster.find({
           $or: [{ vehicleNumber: searchRegex }, { make: searchRegex }],
-        }).select("_id").lean(),
-      ]);
+        })
+          .select('_id')
+          .lean(),
+      ])
 
-      const matchingDriverIds = matchingDrivers.map((d) => d._id);
-      const matchingVehicleIds = matchingVehicles.map((v) => v._id);
+      const matchingDriverIds = matchingDrivers.map((d) => d._id)
+      const matchingVehicleIds = matchingVehicles.map((v) => v._id)
 
       const searchConditions = [
         { tpNo: searchRegex },
         { docNo: searchRegex },
         { vehicleNumber: searchRegex },
-      ];
+      ]
 
       if (matchingDriverIds.length > 0) {
-        searchConditions.push({ driverId: { $in: matchingDriverIds } });
+        searchConditions.push({ driverId: { $in: matchingDriverIds } })
       }
 
       if (matchingVehicleIds.length > 0) {
-        searchConditions.push({ vehicleId: { $in: matchingVehicleIds } });
+        searchConditions.push({ vehicleId: { $in: matchingVehicleIds } })
       }
 
-      query.$or = searchConditions;
+      query.$or = searchConditions
     }
 
     const builtys = await Builty.find(query)
-      .select("tpNo docNo driverId vehicleId vehicleNumber status")
-      .populate("driverId", "name")
+      .select('tpNo docNo driverId vehicleId vehicleNumber status')
+      .populate('driverId', 'name')
       .sort({ createdAt: -1 })
       .skip((Number(page) - 1) * Number(limit))
       .limit(Number(limit))
-      .lean();
+      .lean()
 
-    const total = await Builty.countDocuments(query);
+    const total = await Builty.countDocuments(query)
 
     return res.status(200).json({
-      message: "tp list fetched successfully",
+      message: 'tp list fetched successfully',
       page: Number(page),
       limit: Number(limit),
       totalItems: total,
       totalPages: Math.ceil(total / Number(limit)),
       builtys,
-    });
+    })
   } catch (error) {
     return res.status(500).json({
-      message: "Error fetching builtys",
+      message: 'Error fetching builtys',
       error: error.message,
-    });
+    })
   }
-};
+}
 exports.getLedgerBuiltyById = async (req, res) => {
   try {
-    const { id } = req.params;
-    const { page = 1, limit = 10, search, type } = req.query;
+    const { id } = req.params
+    const { page = 1, limit = 10, search, type } = req.query
 
     // Run Financial Summary & Ledger Pagination in parallel
     const [summary, ledgerData] = await Promise.all([
       getLedgerSummaryByBuilty(id),
-      getLedgerEntriesByBuilty(id, { page, limit, search, type })
-    ]);
+      getLedgerEntriesByBuilty(id, { page, limit, search, type }),
+    ])
 
     // Return in the specific format requested
     return res.status(200).json({
-      message: "Ledger entries fetched successfully",
+      message: 'Ledger entries fetched successfully',
       total: ledgerData.total,
       page: Number(page),
       limit: Number(limit),
       totalPages: ledgerData.totalPages,
       ...summary, // Flattens deposite, withdraw, netBalance into the root
-      ledger: ledgerData.entries
-    });
-
+      ledger: ledgerData.entries,
+    })
   } catch (error) {
-    console.error(`[Controller Error] getLedgerBuiltyById: ${error.message}`);
+    console.error(`[Controller Error] getLedgerBuiltyById: ${error.message}`)
     return res.status(500).json({
       success: false,
-      message: "Internal server error"
-    });
+      message: 'Internal server error',
+    })
   }
-};
+}
 
 exports.getBuiltysByTripId = async (req, res) => {
   try {
-    if (!["superadmin", "user", "worker", "driver"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
+      return res.status(403).json({ message: 'Access denied' })
     }
 
-    const { tripId } = req.params;
+    const { tripId } = req.params
     if (!tripId) {
-      return res.status(400).json({ message: "Trip ID is required" });
+      return res.status(400).json({ message: 'Trip ID is required' })
     }
 
     const trip = await Trip.findById(tripId)
-      .select("tripId vehicleId builtyId builtyIds startOdometerReading endOdometerReading loadingStartDate loadingEndDate unloadingStartDate unloadingEndDate createdAt")
-      .lean();
+      .select(
+        'tripId vehicleId builtyId builtyIds startOdometerReading endOdometerReading loadingStartDate loadingEndDate unloadingStartDate unloadingEndDate createdAt',
+      )
+      .lean()
 
     if (!trip) {
-      return res.status(404).json({ message: "Trip not found" });
+      return res.status(404).json({ message: 'Trip not found' })
     }
 
-    const extendedDetails = await getExtendedTripDetails(trip, Builty);
+    const extendedDetails = await getExtendedTripDetails(trip, Builty)
 
-    const builtyIds = new Set();
-    if (trip.builtyId) builtyIds.add(trip.builtyId.toString());
+    const builtyIds = new Set()
+    if (trip.builtyId) builtyIds.add(trip.builtyId.toString())
     if (Array.isArray(trip.builtyIds)) {
-      trip.builtyIds.forEach(id => {
-        if (id) builtyIds.add(id.toString());
-      });
+      trip.builtyIds.forEach((id) => {
+        if (id) builtyIds.add(id.toString())
+      })
     }
 
-    const uniqueBuiltyIds = Array.from(builtyIds);
+    const uniqueBuiltyIds = Array.from(builtyIds)
 
     const {
       search,
@@ -2264,81 +2303,80 @@ exports.getBuiltysByTripId = async (req, res) => {
       bookingMode,
       vehicleOwnership,
       advanceMode,
-    } = req.query;
+    } = req.query
 
-    const query = { _id: { $in: uniqueBuiltyIds } };
+    const query = { _id: { $in: uniqueBuiltyIds } }
 
-    if (req.user.role === "user" || req.user.role === "worker") {
-      query.supervisorId = (req.user.role === 'worker' ? req.user.supervisor : req.user.id);
-    } else if (req.user.role === "worker") {
-      query.supervisorId = req.user.supervisor;
-    } else if (req.user.role === "driver") {
-      query.driverId = req.user.id;
+    if (req.user.role === 'user' || req.user.role === 'worker') {
+      query.supervisorId = req.user.role === 'worker' ? req.user.supervisor : req.user.id
+    } else if (req.user.role === 'worker') {
+      query.supervisorId = req.user.supervisor
+    } else if (req.user.role === 'driver') {
+      query.driverId = req.user.id
     }
 
-    if (supervisorModel) query.supervisorModel = supervisorModel;
-    if (status) query.status = status;
+    if (supervisorModel) query.supervisorModel = supervisorModel
+    if (status) query.status = status
 
-    if (consignerId) query.consignerId = consignerId;
-    if (consigneeId) query.consigneeId = consigneeId;
-    if (vehicleId) query.vehicleId = vehicleId;
-    if (transporterId) query.transporterId = transporterId;
-    if (commissionAgentId) query.commissionAgentId = commissionAgentId;
-    if (driverId) query.driverId = driverId;
-    if (workerId) query.workerId = workerId;
-    if (createdBy) query.createdBy = createdBy;
+    if (consignerId) query.consignerId = consignerId
+    if (consigneeId) query.consigneeId = consigneeId
+    if (vehicleId) query.vehicleId = vehicleId
+    if (transporterId) query.transporterId = transporterId
+    if (commissionAgentId) query.commissionAgentId = commissionAgentId
+    if (driverId) query.driverId = driverId
+    if (workerId) query.workerId = workerId
+    if (createdBy) query.createdBy = createdBy
 
-    if (bookingMode) query.bookingMode = bookingMode;
-    if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership;
-    if (advanceMode) query.advanceMode = advanceMode;
+    if (bookingMode) query.bookingMode = bookingMode
+    if (vehicleOwnership) query.vehicleOwnership = vehicleOwnership
+    if (advanceMode) query.advanceMode = advanceMode
 
     if (startDate && endDate) {
       query.date = {
         $gte: new Date(startDate),
         $lte: new Date(new Date(endDate).setHours(23, 59, 59, 999)),
-      };
+      }
     }
 
     if (search) {
       query.$or = [
-        { tpNo: { $regex: search, $options: "i" } },
-        { consignerName: { $regex: search, $options: "i" } },
-        { consigneeName: { $regex: search, $options: "i" } },
-        { vehicleNumber: { $regex: search, $options: "i" } },
-        { destinationLocation: { $regex: search, $options: "i" } },
-      ];
+        { tpNo: { $regex: search, $options: 'i' } },
+        { consignerName: { $regex: search, $options: 'i' } },
+        { consigneeName: { $regex: search, $options: 'i' } },
+        { vehicleNumber: { $regex: search, $options: 'i' } },
+        { destinationLocation: { $regex: search, $options: 'i' } },
+      ]
     }
 
     const [total, builtys] = await Promise.all([
       Builty.countDocuments(query),
       Builty.find(query)
-        .select("-createdAt -updatedAt -__v -createdByRole -createdBy -consigneeId -supervisorModel -consignerId -vendorId -vehicleId -pickupLocationId -destinationLocationId -supervisorId -permittedGVW -vendorType -description -vehicleOwnership")
-        .populate("transporterId", "transporterName contactPerson contactNumber")
-        .populate("commissionAgentId", "name contactNumber contactPerson")
-        .populate("driverId", "name contactNumber")
-        .populate(
-          "invoice",
-          "totalAmount paidAmount pendingAmount paymentStatus"
+        .select(
+          '-createdAt -updatedAt -__v -createdByRole -createdBy -consigneeId -supervisorModel -consignerId -vendorId -vehicleId -pickupLocationId -destinationLocationId -supervisorId -permittedGVW -vendorType -description -vehicleOwnership',
         )
-        .lean()
-    ]);
+        .populate('transporterId', 'transporterName contactPerson contactNumber')
+        .populate('commissionAgentId', 'name contactNumber contactPerson')
+        .populate('driverId', 'name contactNumber')
+        .populate('invoice', 'totalAmount paidAmount pendingAmount paymentStatus')
+        .lean(),
+    ])
 
     const builtysWithLedger = await Promise.all(
       builtys.map(async (builty) => {
         const [summary, ledgerData] = await Promise.all([
           getLedgerSummaryByBuilty(builty._id),
-          getLedgerEntriesByBuilty(builty._id)
-        ]);
+          getLedgerEntriesByBuilty(builty._id),
+        ])
         return {
           ...builty,
           ...summary,
-          ledger: ledgerData.entries
-        };
-      })
-    );
+          ledger: ledgerData.entries,
+        }
+      }),
+    )
 
     return res.status(200).json({
-      message: "Builtys fetched successfully",
+      message: 'Builtys fetched successfully',
       tripDetails: {
         tripId: trip.tripId,
         loadingStartDate: trip.loadingStartDate,
@@ -2349,124 +2387,129 @@ exports.getBuiltysByTripId = async (req, res) => {
         endOdometerReading: extendedDetails.endOdometerReading,
         nextTripFuel: extendedDetails.nextTripFuel,
         totalBhattaDays: extendedDetails.totalBhattaDays,
-        currentBhattaDays: extendedDetails.currentBhattaDays
+        currentBhattaDays: extendedDetails.currentBhattaDays,
       },
       total,
       builtys: builtysWithLedger,
-    });
+    })
   } catch (error) {
     return res.status(500).json({
-      message: "Error fetching builtys for trip",
+      message: 'Error fetching builtys for trip',
       error: error.message,
-    });
+    })
   }
-};
+}
 
 async function getExtendedTripDetails(trip, Builty) {
   let nextTripInfo = {
-    message: "No next trip found for this vehicle",
+    message: 'No next trip found for this vehicle',
     nextTripId: null,
     firstBuiltyId: null,
-    fuel: 0
-  };
+    fuel: 0,
+  }
 
   if (trip.vehicleId) {
     const nextTrip = await Trip.findOne({
       vehicleId: trip.vehicleId,
       _id: { $ne: trip._id },
-      createdAt: { $gt: trip.createdAt }
+      createdAt: { $gt: trip.createdAt },
     })
       .sort({ createdAt: 1 })
-      .select("tripId builtyId builtyIds")
-      .lean();
+      .select('tripId builtyId builtyIds')
+      .lean()
 
     if (nextTrip) {
-      const nextTripBuiltyIds = [];
-      if (nextTrip.builtyId) nextTripBuiltyIds.push(nextTrip.builtyId);
+      const nextTripBuiltyIds = []
+      if (nextTrip.builtyId) nextTripBuiltyIds.push(nextTrip.builtyId)
       if (Array.isArray(nextTrip.builtyIds)) {
-        nextTripBuiltyIds.push(...nextTrip.builtyIds);
+        nextTripBuiltyIds.push(...nextTrip.builtyIds)
       }
 
       if (nextTripBuiltyIds.length > 0) {
         const firstBuiltyOfNextTrip = await Builty.findById(nextTripBuiltyIds[0])
-          .select("fuel")
-          .lean();
+          .select('fuel')
+          .lean()
 
         if (firstBuiltyOfNextTrip) {
           nextTripInfo = {
             message: "Fuel fetched successfully from next trip's first builty",
             nextTripId: nextTrip.tripId || nextTrip._id,
             firstBuiltyId: nextTripBuiltyIds[0],
-            fuel: firstBuiltyOfNextTrip.fuel || 0
-          };
+            fuel: firstBuiltyOfNextTrip.fuel || 0,
+          }
         } else {
           nextTripInfo = {
-            message: "Next trip exists, but the first builty was not found",
+            message: 'Next trip exists, but the first builty was not found',
             nextTripId: nextTrip.tripId || nextTrip._id,
             firstBuiltyId: nextTripBuiltyIds[0],
-            fuel: 0
-          };
+            fuel: 0,
+          }
         }
       } else {
         nextTripInfo = {
-          message: "Next trip exists, but no builtys are attached to it",
+          message: 'Next trip exists, but no builtys are attached to it',
           nextTripId: nextTrip.tripId || nextTrip._id,
           firstBuiltyId: null,
-          fuel: 0
-        };
+          fuel: 0,
+        }
       }
     }
   }
 
   // Get start and end odometer readings: prefer Trip model readings if set, fallback to builtys
-  let startOdometerReading = (trip.startOdometerReading !== undefined && trip.startOdometerReading !== null)
-    ? trip.startOdometerReading
-    : 0;
-  let endOdometerReading = (trip.endOdometerReading !== undefined && trip.endOdometerReading !== null)
-    ? trip.endOdometerReading
-    : 0;
+  let startOdometerReading =
+    trip.startOdometerReading !== undefined && trip.startOdometerReading !== null
+      ? trip.startOdometerReading
+      : 0
+  let endOdometerReading =
+    trip.endOdometerReading !== undefined && trip.endOdometerReading !== null
+      ? trip.endOdometerReading
+      : 0
 
-  const currentBuiltyIds = [];
-  if (trip.builtyId) currentBuiltyIds.push(trip.builtyId);
-  if (Array.isArray(trip.builtyIds)) currentBuiltyIds.push(...trip.builtyIds);
+  const currentBuiltyIds = []
+  if (trip.builtyId) currentBuiltyIds.push(trip.builtyId)
+  if (Array.isArray(trip.builtyIds)) currentBuiltyIds.push(...trip.builtyIds)
 
   if (currentBuiltyIds.length > 0 && (!startOdometerReading || !endOdometerReading)) {
     const [firstBuilty, lastBuilty] = await Promise.all([
-      Builty.findById(currentBuiltyIds[0]).select("startOdometerReading").lean(),
-      Builty.findById(currentBuiltyIds[currentBuiltyIds.length - 1]).select("endOdometerReading").lean()
-    ]);
+      Builty.findById(currentBuiltyIds[0]).select('startOdometerReading').lean(),
+      Builty.findById(currentBuiltyIds[currentBuiltyIds.length - 1])
+        .select('endOdometerReading')
+        .lean(),
+    ])
 
-    if (!startOdometerReading && firstBuilty) startOdometerReading = firstBuilty.startOdometerReading || 0;
-    if (!endOdometerReading && lastBuilty) endOdometerReading = lastBuilty.endOdometerReading || 0;
+    if (!startOdometerReading && firstBuilty)
+      startOdometerReading = firstBuilty.startOdometerReading || 0
+    if (!endOdometerReading && lastBuilty) endOdometerReading = lastBuilty.endOdometerReading || 0
   }
 
   // Bhatta Days Calculation (IST based)
-  let totalBhattaDays = null;
-  let currentBhattaDays = null;
+  let totalBhattaDays = null
+  let currentBhattaDays = null
 
   const getISTDayTimestamp = (dateInput) => {
-    if (!dateInput) return null;
-    const d = new Date(dateInput);
-    if (isNaN(d.getTime())) return null;
-    const istDate = new Date(d.getTime() + 5.5 * 60 * 60 * 1000);
-    istDate.setUTCHours(0, 0, 0, 0);
-    return istDate.getTime();
-  };
+    if (!dateInput) return null
+    const d = new Date(dateInput)
+    if (isNaN(d.getTime())) return null
+    const istDate = new Date(d.getTime() + 5.5 * 60 * 60 * 1000)
+    istDate.setUTCHours(0, 0, 0, 0)
+    return istDate.getTime()
+  }
 
   if (trip.loadingStartDate) {
-    const startISTDay = getISTDayTimestamp(trip.loadingStartDate);
-    const currentEndISTDay = getISTDayTimestamp(trip.unloadingEndDate || new Date());
+    const startISTDay = getISTDayTimestamp(trip.loadingStartDate)
+    const currentEndISTDay = getISTDayTimestamp(trip.unloadingEndDate || new Date())
 
     if (startISTDay !== null && currentEndISTDay !== null) {
-      const diffTimeCurrent = currentEndISTDay - startISTDay;
-      currentBhattaDays = Math.max(1, Math.floor(diffTimeCurrent / (1000 * 60 * 60 * 24)) + 1);
+      const diffTimeCurrent = currentEndISTDay - startISTDay
+      currentBhattaDays = Math.max(1, Math.floor(diffTimeCurrent / (1000 * 60 * 60 * 24)) + 1)
     }
 
     if (trip.unloadingEndDate) {
-      const endISTDay = getISTDayTimestamp(trip.unloadingEndDate);
+      const endISTDay = getISTDayTimestamp(trip.unloadingEndDate)
       if (startISTDay !== null && endISTDay !== null) {
-        const diffTimeTotal = endISTDay - startISTDay;
-        totalBhattaDays = Math.max(1, Math.floor(diffTimeTotal / (1000 * 60 * 60 * 24)) + 1);
+        const diffTimeTotal = endISTDay - startISTDay
+        totalBhattaDays = Math.max(1, Math.floor(diffTimeTotal / (1000 * 60 * 60 * 24)) + 1)
       }
     }
   }
@@ -2476,6 +2519,6 @@ async function getExtendedTripDetails(trip, Builty) {
     startOdometerReading,
     endOdometerReading,
     totalBhattaDays,
-    currentBhattaDays
-  };
+    currentBhattaDays,
+  }
 }

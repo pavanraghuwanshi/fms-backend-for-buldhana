@@ -1230,6 +1230,56 @@ exports.getAllTripswithPegination = async (req, res) => {
 
     query.status = { $ne: "cancelled" };
 
+    if (req.query.driverIds) {
+      const driverIds = String(req.query.driverIds).split(",").map((s) => s.trim()).filter(Boolean);
+      if (driverIds.length > 0) {
+        query.driverId = { $in: driverIds };
+      }
+    }
+
+    if (req.query.vehicleNumbers) {
+      const vehicleNumbers = String(req.query.vehicleNumbers).split(",").map((s) => s.trim()).filter(Boolean);
+      if (vehicleNumbers.length > 0) {
+        query.vehicleName = { $in: vehicleNumbers };
+      }
+    }
+
+    let dateFilter = null;
+    if (req.query.month) {
+      const [y, m] = String(req.query.month).split("-").map(Number);
+      if (y && m) {
+        dateFilter = {
+          $gte: new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0)),
+          $lte: new Date(Date.UTC(y, m, 0, 23, 59, 59, 999)),
+        };
+      }
+    } else if (req.query.startDate || req.query.endDate) {
+      const dateCond = {};
+      if (req.query.startDate) {
+        dateCond.$gte = new Date(`${req.query.startDate}T00:00:00.000Z`);
+      }
+      if (req.query.endDate) {
+        dateCond.$lte = new Date(`${req.query.endDate}T23:59:59.999Z`);
+      }
+      dateFilter = dateCond;
+    }
+
+    if (dateFilter) {
+      const matchingBuiltys = await Builty.find({ date: dateFilter }).select("_id tripId").lean();
+      const matchingBuiltyIds = matchingBuiltys.map((b) => b._id);
+      const matchingTripIds = matchingBuiltys.map((b) => b.tripId).filter(Boolean);
+      const dateOr = [{ date: dateFilter }];
+      if (matchingTripIds.length > 0) {
+        dateOr.push({ _id: { $in: matchingTripIds } });
+      }
+      if (matchingBuiltyIds.length > 0) {
+        dateOr.push({ builtyId: { $in: matchingBuiltyIds } });
+        dateOr.push({ builtyIds: { $in: matchingBuiltyIds } });
+      }
+      query.$and = query.$and || [];
+      query.$and.push({ $or: dateOr });
+    }
+
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 10;
     const skip = (page - 1) * limit;
@@ -1251,9 +1301,9 @@ exports.getAllTripswithPegination = async (req, res) => {
         })
         .populate({
           path: "builtyId",
-          select: "tpNo docNo consigneeName consignerName",
+          select: "tpNo docNo consigneeName consignerName date",
         })
-        .populate("builtyIds", "docNo tpNo pickupLocation destinationLocation")
+        .populate("builtyIds", "docNo tpNo pickupLocation destinationLocation date")
         .sort({ createdAt: -1 })
         .skip(skip)   // Applied pagination
         .limit(limit); // Applied pagination
@@ -1269,9 +1319,9 @@ exports.getAllTripswithPegination = async (req, res) => {
         })
         .populate({
           path: "builtyId",
-          select: "tpNo docNo consigneeName consignerName",
+          select: "tpNo docNo consigneeName consignerName date",
         })
-        .populate("builtyIds", "docNo tpNo pickupLocation destinationLocation")
+        .populate("builtyIds", "docNo tpNo pickupLocation destinationLocation date")
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit);
