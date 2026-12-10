@@ -16,12 +16,14 @@ const whatsappConfigSchema = new mongoose.Schema(
     },
     phoneNumberId: {
       type: String,
-      required: true,
+      required: false,
       trim: true,
+      default: "",
     },
     encryptedAccessToken: {
       type: String,
-      required: true,
+      required: false,
+      default: "",
     },
     wabaId: {
       type: String,

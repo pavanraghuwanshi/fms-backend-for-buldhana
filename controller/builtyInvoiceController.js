@@ -26,10 +26,15 @@ exports.createOrReplaceBuiltyInvoice = async (req, res) => {
     let finalSupervisorId;
 
     if (req.user.role === "superadmin") {
-      finalSupervisorId = bodySupervisorId;
+      if (bodySupervisorId) {
+        finalSupervisorId = bodySupervisorId;
+      } else {
+        const builtyDoc = await Builty.findById(builtyId).select("supervisorId");
+        finalSupervisorId = builtyDoc?.supervisorId;
+      }
     } else if (req.user.role === "worker") {
       finalSupervisorId = req.user.supervisor;
-    } else if (req.user.role === "user" || req.user.role === "worker") {
+    } else if (req.user.role === "user") {
       finalSupervisorId = req.user.id;
     }
 
@@ -269,8 +274,15 @@ exports.updateInvoicePaymentStatus = async (req, res) => {
 
     await invoice.save();
 
+    const builtyPaymentStatus =
+      paymentStatus === "Paid"
+        ? "Completed"
+        : paymentStatus === "Partial"
+          ? "Partial"
+          : "Pending";
+
     await Builty.findByIdAndUpdate(invoice.builtyId, {
-      paymentStatus,
+      paymentStatus: builtyPaymentStatus,
     });
 
     try {

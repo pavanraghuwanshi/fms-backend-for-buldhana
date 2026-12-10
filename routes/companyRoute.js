@@ -1,7 +1,7 @@
 const express = require('express');
 const { authenticateToken } = require('../middleware/authMiddleware');
 const upload = require('../middleware/upload');  // Multer middleware for file uploads
-const { createCompany, getCompanies, getCompanyById, updateCompany, deleteCompany, getCompanyDigitalSignature } = require('../controller/companyController');
+const { createCompany, getCompanies, getCompanyById, updateCompany, deleteCompany, getCompanyDigitalSignature, getCompanyLogo, upsertCompanyLogo, deleteCompanyLogo } = require('../controller/companyController');
 const router = express.Router();
 
 router.post(
@@ -20,6 +20,10 @@ router.patch(
 );
 router.delete("/delete/:id", authenticateToken, deleteCompany);
 
+
+router.get("/logo", authenticateToken, getCompanyLogo);
+router.put("/logo", authenticateToken, upload.single("companyLogo"), upsertCompanyLogo);
+router.delete("/logo", authenticateToken, deleteCompanyLogo);
 
 router.get("/signatureimage/:id", authenticateToken, getCompanyDigitalSignature);
 

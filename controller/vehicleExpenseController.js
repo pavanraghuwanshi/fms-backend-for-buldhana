@@ -130,48 +130,136 @@ exports.addExpense = async (req, res) => {
 
 exports.getAllExpenses = async (req, res) => {
   try {
-    if (req.user.role === "superadmin") {
-      const { supervisorId } = req.query;
-      const query = supervisorId ? { supervisor: supervisorId } : {};
+    const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.max(1, parseInt(req.query.limit, 10) || 10);
+    const skip = (page - 1) * limit;
+    const { search, startDate, endDate, supervisor, supervisorId, driverId, vehicleId, deviceId, month, builtyId } = req.query;
 
-      const drivers = await Driver.find(query);
-      if (drivers.length === 0) return res.status(200).json({ success: true, expenses: [], message: "No driver found." });
+    const buildQuery = async (baseQuery = {}) => {
+      const query = { ...baseQuery };
 
-      const expenses = await Vehicleexpense.find({
-        driverId: { $in: drivers.map((d) => d._id) },
-      })
-        .populate("driverId", "name currentVehicleName supervisor deviceId")
-        .populate("deviceId", "vehicleNumber")
-        .select("-__v")
-        .sort({ createdAt: -1 });
-
-      return res.status(200).json(expenses);
-    } else if (req.user.role === "user" || req.user.role === "worker") {
-      const supervisorId = (req.user.role === 'worker' ? req.user.supervisor : req.user.id);
-
-      const drivers = await Driver.find({ supervisor: supervisorId });
-      if (drivers.length === 0) {
-        return res.status(404).json({ message: "No driver found." });
+      if (month) {
+        const [y, m] = String(month).split("-").map(Number);
+        if (y && m) {
+          query.date = {
+            $gte: new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0)),
+            $lte: new Date(Date.UTC(y, m, 0, 23, 59, 59, 999)),
+          };
+        }
+      } else if (startDate && endDate) {
+        const start = new Date(startDate);
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        query.date = { $gte: start, $lte: end };
       }
 
-      const expenses = await Vehicleexpense.find({
+      if (builtyId) {
+        query.builtyId = builtyId;
+      }
+
+      if (driverId && req.user.role !== "driver") {
+        if (Array.isArray(query.driverId?.$in)) {
+          query.driverId = {
+            $in: query.driverId.$in.filter((id) => id.toString() === String(driverId)),
+          };
+        } else {
+          query.driverId = driverId;
+        }
+      }
+
+      const effectiveVehicleId = deviceId || vehicleId;
+      if (effectiveVehicleId) {
+        query.deviceId = effectiveVehicleId;
+      }
+
+      if (search && String(search).trim()) {
+        const regex = new RegExp(String(search).trim(), "i");
+        const matchedDrivers = await Driver.find({ name: regex }).select("_id");
+        const matchedDriverIds = matchedDrivers.map((d) => d._id);
+
+        const searchOr = [
+          { vendor: regex },
+          { vehicleName: regex },
+          { expenseType: regex },
+          { location: regex },
+          { description: regex },
+          { paymentMode: regex },
+        ];
+        if (matchedDriverIds.length > 0) {
+          searchOr.push({ driverId: { $in: matchedDriverIds } });
+        }
+        query.$or = searchOr;
+      }
+
+      return query;
+    };
+
+    const sendResult = async (query, populateDriver = true) => {
+      if (!hasPagination) {
+        let q = Vehicleexpense.find(query)
+          .populate("deviceId", "vehicleNumber")
+          .select("-__v")
+          .sort({ createdAt: -1 });
+        if (populateDriver) {
+          q = q.populate("driverId", "name currentVehicleName supervisor deviceId");
+        }
+        const expenses = await q;
+        return res.status(200).json(expenses);
+      }
+
+      let q = Vehicleexpense.find(query)
+        .populate("deviceId", "vehicleNumber")
+        .select("-__v")
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit);
+      if (populateDriver) {
+        q = q.populate("driverId", "name currentVehicleName supervisor deviceId");
+      }
+
+      const [expenses, total] = await Promise.all([q, Vehicleexpense.countDocuments(query)]);
+      return res.status(200).json({
+        data: expenses,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      });
+    };
+
+    if (req.user.role === "superadmin") {
+      const effectiveSupervisor = supervisor || supervisorId;
+      const driverQuery = effectiveSupervisor ? { supervisor: effectiveSupervisor } : {};
+
+      const drivers = await Driver.find(driverQuery).select("_id");
+      if (drivers.length === 0) {
+        return hasPagination
+          ? res.status(200).json({ data: [], total: 0, page, limit, totalPages: 1 })
+          : res.status(200).json({ success: true, expenses: [], message: "No driver found." });
+      }
+
+      const query = await buildQuery({
         driverId: { $in: drivers.map((d) => d._id) },
-      })
-        .populate("driverId", "name currentVehicleName supervisor deviceId")
-        .populate("deviceId", "vehicleNumber")
-        .select("-__v")
-        .sort({ createdAt: -1 });
+      });
+      return await sendResult(query);
+    } else if (req.user.role === "user" || req.user.role === "worker") {
+      const resolvedSupervisorId = req.user.role === "worker" ? req.user.supervisor : req.user.id;
 
-      return res.status(200).json(expenses);
+      const drivers = await Driver.find({ supervisor: resolvedSupervisorId }).select("_id");
+      if (drivers.length === 0) {
+        return hasPagination
+          ? res.status(200).json({ data: [], total: 0, page, limit, totalPages: 1 })
+          : res.status(404).json({ message: "No driver found." });
+      }
+
+      const query = await buildQuery({
+        driverId: { $in: drivers.map((d) => d._id) },
+      });
+      return await sendResult(query);
     } else if (req.user.role === "driver") {
-      const driverId = req.user.id;
-
-      const expenses = await Vehicleexpense.find({ driverId })
-        .populate("deviceId", "vehicleNumber")
-        .select("-__v")
-        .sort({ createdAt: -1 });
-
-      return res.status(200).json(expenses);
+      const query = await buildQuery({ driverId: req.user.id });
+      return await sendResult(query, false);
     } else {
       return res.status(403).json({ success: false, message: "Unauthorized access" });
     }
@@ -561,7 +649,7 @@ exports.getBillImageById = async (req, res) => {
 
 exports.getExpenseByExpenseId = async (req, res) => {
   try {
-    const expense = await Vehicleexpense.findById(req.params.id).select("vehicleName amount expenseType date vendor description paymentMode billImg location fuel bhattaDay");
+    const expense = await Vehicleexpense.findById(req.params.id).select("vehicleName amount expenseType date vendor description paymentMode billImg location fuel bhattaDay createdAt");
     if (!expense) return res.status(404).json({ message: "Expense not found" });
     return res.status(200).json(expense)
   } catch (error) {

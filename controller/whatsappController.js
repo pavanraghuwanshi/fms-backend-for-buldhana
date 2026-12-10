@@ -1,15 +1,19 @@
 const Builty = require("../model/builtyModel");
 const Driver = require("../model/driverModel");
 const WhatsAppConfig = require("../model/whatsappConfigModel");
+const WhatsAppMessageLog = require("../model/whatsappMessageLogModel");
 const { encrypt, decrypt } = require("../utils/crypto");
 const {
   CONSIGNMENT_STAGES,
   getConfig,
   resolveWhatsAppConfig,
+  hasWhatsAppAccess,
+  normalizePhoneNumber,
   sendTextMessage,
   sendTemplateMessage,
   sendConsignmentLifecycleNotification,
 } = require("../services/whatsappService");
+const { savePublicUpload } = require("../utils/publicUpload");
 
 const ROLE_TYPE_TO_MODEL = {
   school: "School",
@@ -113,6 +117,15 @@ exports.verifyWebhook = async (req, res) => {
   return res.sendStatus(403);
 };
 
+const STATUS_RANK = {
+  accepted: 1,
+  sent: 2,
+  delivered: 3,
+  read: 4,
+  played: 5,
+  failed: 6,
+};
+
 /**
  * Meta Webhook event receiver (POST /api/whatsapp/webhook)
  */
@@ -127,11 +140,74 @@ exports.handleWebhook = async (req, res) => {
           const value = change.value || {};
           if (Array.isArray(value.statuses)) {
             for (const statusObj of value.statuses) {
+              const wamid = statusObj.id;
+              const incomingStatus = String(statusObj.status || "").toLowerCase();
+              const eventTime = statusObj.timestamp
+                ? new Date(Number(statusObj.timestamp) * 1000)
+                : new Date();
+              const firstErr = Array.isArray(statusObj.errors)
+                ? statusObj.errors[0]
+                : null;
+              const errorCode = firstErr?.code ? String(firstErr.code) : "";
+              const errorMessage =
+                firstErr?.title ||
+                firstErr?.message ||
+                firstErr?.error_data?.details ||
+                "";
+
               console.log(
-                `[WhatsApp Webhook] Status=${statusObj.status} id=${statusObj.id} recipient=${statusObj.recipient_id}`
+                `[WhatsApp Webhook] Status=${incomingStatus} id=${wamid} recipient=${statusObj.recipient_id}`
               );
               if (statusObj.errors) {
                 console.error("[WhatsApp Webhook] Status error:", statusObj.errors);
+              }
+
+              if (wamid && STATUS_RANK[incomingStatus]) {
+                try {
+                  const existing = await WhatsAppMessageLog.findOne({ wamid });
+                  if (existing) {
+                    const currentRank = STATUS_RANK[existing.status] || 0;
+                    const nextRank = STATUS_RANK[incomingStatus] || 0;
+                    const updateSet = { lastWebhookAt: new Date() };
+
+                    if (incomingStatus === "sent" && !existing.sentAt) {
+                      updateSet.sentAt = eventTime;
+                    } else if (incomingStatus === "delivered" && !existing.deliveredAt) {
+                      updateSet.deliveredAt = eventTime;
+                    } else if (incomingStatus === "read" && !existing.readAt) {
+                      updateSet.readAt = eventTime;
+                    } else if (incomingStatus === "failed") {
+                      updateSet.failedAt = eventTime;
+                      if (errorCode) updateSet.errorCode = errorCode;
+                      if (errorMessage) updateSet.errorMessage = errorMessage;
+                      if (statusObj.errors) updateSet.errorDetails = statusObj.errors;
+                    }
+
+                    if (incomingStatus === "failed" || nextRank >= currentRank) {
+                      updateSet.status = incomingStatus;
+                    }
+
+                    await WhatsAppMessageLog.updateOne(
+                      { _id: existing._id },
+                      {
+                        $set: updateSet,
+                        $push: {
+                          statusHistory: {
+                            status: incomingStatus,
+                            timestamp: eventTime,
+                            errorCode,
+                            errorMessage,
+                          },
+                        },
+                      }
+                    );
+                  }
+                } catch (dbErr) {
+                  console.error(
+                    "[WhatsApp Webhook] Failed to update status log:",
+                    dbErr.message
+                  );
+                }
               }
             }
           }
@@ -154,14 +230,40 @@ exports.handleWebhook = async (req, res) => {
 };
 
 /**
+ * GET /api/whatsapp/access
+ * Returns whether the current authenticated user's account has WhatsApp access granted by superadmin.
+ */
+exports.getWhatsAppAccess = async (req, res) => {
+  try {
+    if (req.user.role === "superadmin") {
+      const activeConfigs = await WhatsAppConfig.find({ isActive: true })
+        .select("supervisorId")
+        .lean();
+      return res.status(200).json({
+        hasAccess: true,
+        isSuperadmin: true,
+        enabledSupervisorIds: activeConfigs.map((c) => String(c.supervisorId)),
+      });
+    }
+    const target = resolveTargetAccount(req, req.query);
+    const hasAccess = await hasWhatsAppAccess(target);
+    return res.status(200).json({ hasAccess, isSuperadmin: false, enabledSupervisorIds: [] });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to check WhatsApp access",
+      error: error.message,
+    });
+  }
+};
+
+/**
  * GET /api/whatsapp/config
- * Superadmin: pass ?supervisorId=...&supervisorModel=... (or omit for all configs).
- * User (School/Branch/BranchGroup): returns their own config.
+ * Superadmin only: pass ?supervisorId=...&supervisorModel=... (or omit for all configs).
  */
 exports.getWhatsAppConfig = async (req, res) => {
   try {
-    if (!["superadmin", "user"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (req.user.role !== "superadmin") {
+      return res.status(403).json({ message: "Only superadmin can view WhatsApp configuration" });
     }
 
     if (req.user.role === "superadmin" && !req.query.supervisorId) {
@@ -192,12 +294,12 @@ exports.getWhatsAppConfig = async (req, res) => {
 
 /**
  * PUT /api/whatsapp/config
- * Superadmin can configure any School/Branch/BranchGroup; User can configure only their own.
+ * Superadmin only: grant/revoke WhatsApp access and configure any School/Branch/BranchGroup.
  */
 exports.upsertWhatsAppConfig = async (req, res) => {
   try {
-    if (!["superadmin", "user"].includes(req.user.role)) {
-      return res.status(403).json({ message: "Access denied" });
+    if (req.user.role !== "superadmin") {
+      return res.status(403).json({ message: "Only superadmin can configure or grant WhatsApp access" });
     }
 
     const { supervisorId, supervisorModel } = resolveTargetAccount(req, req.body);
@@ -218,11 +320,13 @@ exports.upsertWhatsAppConfig = async (req, res) => {
       templates,
     } = req.body;
 
-    if (!phoneNumberId || !String(phoneNumberId).trim()) {
-      return res.status(400).json({ message: "phoneNumberId is required" });
-    }
-
     const existing = await WhatsAppConfig.findOne({ supervisorId, supervisorModel });
+    const envConfig = getConfig();
+    const hasEnvCredentials = Boolean(envConfig.phoneNumberId && envConfig.accessToken);
+    const nextIsActive = isActive !== undefined ? Boolean(isActive) : existing?.isActive ?? true;
+
+    const trimmedPhoneNumberId =
+      phoneNumberId !== undefined ? String(phoneNumberId).trim() : existing?.phoneNumberId || "";
     const trimmedToken = typeof accessToken === "string" ? accessToken.trim() : "";
     const isMaskedPlaceholder = trimmedToken.startsWith("••••");
 
@@ -231,17 +335,22 @@ exports.upsertWhatsAppConfig = async (req, res) => {
       encryptedAccessToken = encrypt(trimmedToken);
     }
 
-    if (!encryptedAccessToken) {
-      return res.status(400).json({ message: "accessToken is required" });
+    if (nextIsActive && !hasEnvCredentials) {
+      if (!trimmedPhoneNumberId) {
+        return res.status(400).json({ message: "phoneNumberId is required" });
+      }
+      if (!encryptedAccessToken) {
+        return res.status(400).json({ message: "accessToken is required" });
+      }
     }
 
     const updateFields = {
-      phoneNumberId: String(phoneNumberId).trim(),
+      phoneNumberId: trimmedPhoneNumberId,
       encryptedAccessToken,
       wabaId: wabaId !== undefined ? String(wabaId).trim() : existing?.wabaId || "",
       verifyToken:
         verifyToken !== undefined ? String(verifyToken).trim() : existing?.verifyToken || "",
-      isActive: isActive !== undefined ? Boolean(isActive) : existing?.isActive ?? true,
+      isActive: nextIsActive,
       useTemplates:
         useTemplates !== undefined ? Boolean(useTemplates) : existing?.useTemplates ?? false,
       templateLanguage:
@@ -292,6 +401,14 @@ exports.sendTestMessage = async (req, res) => {
     }
 
     const target = resolveTargetAccount(req, { supervisorId, supervisorModel });
+    if (req.user.role !== "superadmin") {
+      const granted = await hasWhatsAppAccess(target);
+      if (!granted) {
+        return res.status(403).json({
+          message: "WhatsApp access has not been granted by superadmin for this account",
+        });
+      }
+    }
     const config = await resolveWhatsAppConfig(target);
 
     if (!config || config.disabled) {
@@ -318,6 +435,26 @@ exports.sendTestMessage = async (req, res) => {
           "Test message from Maintenance FMS WhatsApp Cloud API integration.",
         config,
       });
+    }
+
+    const msg = data?.messages?.[0];
+    const wamid = msg?.id || undefined;
+    const initialStatus = msg?.message_status === "sent" ? "sent" : "accepted";
+    try {
+      await WhatsAppMessageLog.create({
+        ...(wamid ? { wamid } : {}),
+        supervisorId: target.supervisorId || null,
+        supervisorModel: target.supervisorModel || null,
+        stage: "TEST",
+        recipient: normalizePhoneNumber(to) || String(to).trim(),
+        messageType: templateName ? "template" : "text",
+        phoneNumberId: config.phoneNumberId || "",
+        status: initialStatus,
+        ...(initialStatus === "sent" ? { sentAt: new Date() } : {}),
+        statusHistory: [{ status: initialStatus, timestamp: new Date() }],
+      });
+    } catch (logErr) {
+      console.error("[WhatsApp] Failed to persist test log:", logErr.message);
     }
 
     return res.status(200).json({
@@ -354,6 +491,7 @@ exports.notifyConsignmentStage = async (req, res) => {
       podUrl,
       lrNumber,
       pdfUrl,
+      documentType,
     } = req.body;
 
     if (!stage || !CONSIGNMENT_STAGES[stage]) {
@@ -368,19 +506,68 @@ exports.notifyConsignmentStage = async (req, res) => {
       return res.status(404).json({ message: "Builty / Consignment not found" });
     }
 
+    if (req.user.role !== "superadmin") {
+      const target = resolveTargetAccount(req);
+      if (
+        !target.supervisorId ||
+        String(builty.supervisorId) !== String(target.supervisorId)
+      ) {
+        return res.status(403).json({ message: "Access denied for this consignment" });
+      }
+      const granted = await hasWhatsAppAccess({
+        supervisorId: builty.supervisorId,
+        supervisorModel: builty.supervisorModel,
+      });
+      if (!granted) {
+        return res.status(403).json({
+          message: "WhatsApp access has not been granted by superadmin for this account",
+        });
+      }
+    }
+
     let driver = null;
     if (builty.driverId) {
       driver = await Driver.findById(builty.driverId).select("name contactNumber");
     }
+
+    const isLoadingKataPauti =
+      stage === CONSIGNMENT_STAGES.LOADING_COMPLETED && Boolean(req.file);
+    const isUnloadingKataPauti =
+      stage === CONSIGNMENT_STAGES.UNLOADING_COMPLETED && Boolean(req.file);
+    const isStageKataPauti = isLoadingKataPauti || isUnloadingKataPauti;
+
+    const uploadedKataPauti = isLoadingKataPauti
+      ? savePublicUpload(req.file, req, "builty/kata-pauti")
+      : isUnloadingKataPauti
+        ? savePublicUpload(req.file, req, "builty/unloading-kata-pauti")
+        : null;
+
+    if (uploadedKataPauti?.url) {
+      if (isLoadingKataPauti) {
+        builty.loadingKataPautiPath = uploadedKataPauti.relativePath;
+        builty.loadingKataPautiUrl = `${uploadedKataPauti.baseUrl}/api/kp/${builty._id}`;
+      } else if (isUnloadingKataPauti) {
+        builty.unloadingKataPautiPath = uploadedKataPauti.relativePath;
+        builty.unloadingKataPautiUrl = `${uploadedKataPauti.baseUrl}/api/ukp/${builty._id}`;
+      }
+      await builty.save();
+    }
+
+    const stageKataPautiUrl = isLoadingKataPauti
+      ? builty.loadingKataPautiUrl
+      : isUnloadingKataPauti
+        ? builty.unloadingKataPautiUrl
+        : null;
 
     const result = await sendConsignmentLifecycleNotification({
       stage,
       builty,
       driver,
       recipients: Array.isArray(recipients) ? recipients : null,
-      pdfBuffer: req.file ? req.file.buffer : null,
+      pdfBuffer: !isStageKataPauti && req.file ? req.file.buffer : null,
       pdfUrl: pdfUrl || null,
       pdfFileName: req.file ? req.file.originalname : `${builty.tpNo || "bilty-lr"}.pdf`,
+      pdfMimeType: !isStageKataPauti && req.file ? req.file.mimetype : null,
       extra: {
         expectedLoadingDate,
         estimatedDeliveryDate,
@@ -393,6 +580,8 @@ exports.notifyConsignmentStage = async (req, res) => {
         receiverName,
         podUrl,
         lrNumber,
+        documentType,
+        ...(stageKataPautiUrl ? { kataPautiUrl: stageKataPautiUrl } : {}),
       },
       throwOnError: true,
     });
@@ -409,8 +598,142 @@ exports.notifyConsignmentStage = async (req, res) => {
   }
 };
 
-exports.getSupportedStages = (req, res) => {
+exports.getSupportedStages = async (req, res) => {
+  if (req.user.role !== "superadmin") {
+    const target = resolveTargetAccount(req);
+    const granted = await hasWhatsAppAccess(target);
+    if (!granted) {
+      return res.status(403).json({
+        message: "WhatsApp access has not been granted by superadmin for this account",
+      });
+    }
+  }
   return res.status(200).json({
     stages: Object.values(CONSIGNMENT_STAGES),
   });
+};
+
+/**
+ * GET /api/whatsapp/logs
+ * Paginated WhatsApp delivery/read/failure logs scoped to the current account.
+ */
+exports.getMessageLogs = async (req, res) => {
+  try {
+    const {
+      builtyId,
+      status,
+      stage,
+      search,
+      page = 1,
+      limit = 20,
+    } = req.query;
+
+    const target = resolveTargetAccount(req, req.query);
+    if (req.user.role !== "superadmin") {
+      const granted = await hasWhatsAppAccess(target);
+      if (!granted) {
+        return res.status(403).json({
+          message: "WhatsApp access has not been granted by superadmin for this account",
+        });
+      }
+    }
+    const baseQuery = {};
+    if (target.supervisorId) {
+      baseQuery.supervisorId = target.supervisorId;
+    }
+
+    const query = { ...baseQuery };
+    if (builtyId) query.builtyId = builtyId;
+    if (status) query.status = status;
+    if (stage) query.stage = stage;
+    if (search && String(search).trim()) {
+      const regex = new RegExp(String(search).trim(), "i");
+      query.$or = [
+        { tpNo: regex },
+        { recipient: regex },
+        { recipientName: regex },
+        { errorMessage: regex },
+      ];
+    }
+
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [logs, total, aggCounts] = await Promise.all([
+      WhatsAppMessageLog.find(query)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limitNum)
+        .lean(),
+      WhatsAppMessageLog.countDocuments(query),
+      WhatsAppMessageLog.aggregate([
+        { $match: baseQuery },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ]),
+    ]);
+
+    const summary = {
+      total: 0,
+      accepted: 0,
+      sent: 0,
+      delivered: 0,
+      read: 0,
+      failed: 0,
+    };
+    for (const row of aggCounts) {
+      if (row._id && Object.prototype.hasOwnProperty.call(summary, row._id)) {
+        summary[row._id] = row.count;
+      }
+      summary.total += row.count;
+    }
+
+    return res.status(200).json({
+      logs,
+      total,
+      page: pageNum,
+      limit: limitNum,
+      totalPages: Math.max(1, Math.ceil(total / limitNum)),
+      summary,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to fetch WhatsApp message logs",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * GET /api/whatsapp/consignment/:builtyId/logs
+ * Returns WhatsApp message logs for a single Builty.
+ */
+exports.getBuiltyMessageLogs = async (req, res) => {
+  try {
+    const { builtyId } = req.params;
+    if (req.user.role !== "superadmin") {
+      const target = resolveTargetAccount(req);
+      const granted = await hasWhatsAppAccess(target);
+      if (!granted) {
+        return res.status(403).json({
+          message: "WhatsApp access has not been granted by superadmin for this account",
+        });
+      }
+      const builty = await Builty.findById(builtyId).select("supervisorId").lean();
+      if (builty && String(builty.supervisorId) !== String(target.supervisorId)) {
+        return res.status(403).json({ message: "Access denied for this consignment" });
+      }
+    }
+    const logs = await WhatsAppMessageLog.find({ builtyId })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+
+    return res.status(200).json({ logs });
+  } catch (error) {
+    return res.status(500).json({
+      message: "Failed to fetch consignment WhatsApp logs",
+      error: error.message,
+    });
+  }
 };

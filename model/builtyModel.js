@@ -317,6 +317,14 @@ const builtySchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    loadingKataPautiUrl: {
+      type: String,
+      default: null,
+    },
+    loadingKataPautiPath: {
+      type: String,
+      default: null,
+    },
 
     unLoadingCharge: {
       type: Number,
@@ -325,6 +333,14 @@ const builtySchema = new mongoose.Schema(
     unLoadKataCharge: {
       type: Number,
       default: 0,
+    },
+    unloadingKataPautiUrl: {
+      type: String,
+      default: null,
+    },
+    unloadingKataPautiPath: {
+      type: String,
+      default: null,
     },
 
     loadingCharge: {

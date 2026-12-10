@@ -112,5 +112,8 @@ const whatsappRoute = require("./whatsappRoute");
 router.use("/whatsapp", whatsappRoute);
 const assignmentHistoryRoute = require("./assignmentHistoryRoute");
 router.use("/assignment-history", assignmentHistoryRoute);
+const builtyController = require("../controller/builtyController");
+router.get("/kp/:id", builtyController.getPublicKataPauti);
+router.get("/ukp/:id", builtyController.getPublicUnloadingKataPauti);
 
 module.exports = router;

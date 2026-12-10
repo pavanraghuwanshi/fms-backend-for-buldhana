@@ -16,6 +16,7 @@ const {
   CONSIGNMENT_STAGES,
   sendConsignmentLifecycleNotification,
 } = require('../services/whatsappService')
+const { savePublicUpload } = require('../utils/publicUpload')
 const { logAction } = require('../utils/logger')
 const { recordAssignment } = require('../utils/helperFunctions')
 const Trip = require('../model/tripModel')
@@ -483,22 +484,16 @@ exports.createBuilty = async (req, res) => {
       })
     }
 
-    // WhatsApp Consignment Lifecycle: Stage 1 (Booking Created) & Stage 2 (Vehicle & Driver Assigned)
+    // WhatsApp Consignment Lifecycle: Stage 1 (Booking Created)
     ;(async () => {
+      const assignedDriver = builty.driverId
+        ? await Driver.findById(builty.driverId).select('name contactNumber')
+        : null
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.BOOKING_CREATED,
         builty,
+        driver: assignedDriver,
       })
-      if (builty.driverId || builty.vehicleNumber) {
-        const assignedDriver = builty.driverId
-          ? await Driver.findById(builty.driverId).select('name contactNumber')
-          : null
-        await sendConsignmentLifecycleNotification({
-          stage: CONSIGNMENT_STAGES.VEHICLE_DRIVER_ASSIGNED,
-          builty,
-          driver: assignedDriver,
-        })
-      }
     })().catch((err) => {
       console.error('Async WhatsApp createBuilty notification error:', err)
     })
@@ -647,6 +642,8 @@ exports.updateBuilty = async (req, res) => {
     ) {
       return res.status(403).json({ message: 'Access denied for this builty' })
     }
+
+    const oldBuiltySnapshot = builty.toObject()
 
     if (!payload.supervisorId) {
       return res.status(400).json({ message: 'supervisorId is required' })
@@ -1129,7 +1126,11 @@ exports.updateBuilty = async (req, res) => {
     const targetSupervisorModel =
       updatedBuilty?.supervisorModel || builty?.supervisorModel || payload?.supervisorModel
     const targetVendorId = updatedBuilty?.vendorId || builty?.vendorId || payload?.vendorId
-    const targetDriverId = updatedBuilty?.driverId || builty?.driverId || payload?.driverId
+    const targetDriverId = updatedBuilty
+      ? updatedBuilty.driverId
+      : payload?.driverId !== undefined
+        ? payload.driverId
+        : builty?.driverId
 
     if (targetVendorId) {
       if (payload.vendorId && String(builty.vendorId || '') !== String(payload.vendorId)) {
@@ -1171,26 +1172,74 @@ exports.updateBuilty = async (req, res) => {
       }
     }
 
-    // WhatsApp Consignment Lifecycle: Stage 2 when driver/vehicle is newly assigned or changed
-    if (
-      (payload.driverId && String(builty.driverId || '') !== String(payload.driverId)) ||
-      (payload.vehicleNumber &&
-        String(builty.vehicleNumber || '').toUpperCase() !==
-          String(payload.vehicleNumber).toUpperCase())
-    ) {
-      ;(async () => {
+    // WhatsApp Consignment Lifecycle: notify client when key Builty details are updated
+    ;(async () => {
+      const changedFields = []
+      if (
+        String(oldBuiltySnapshot?.vehicleNumber || '').toUpperCase() !==
+        String(updatedBuilty?.vehicleNumber || '').toUpperCase()
+      ) {
+        changedFields.push('Vehicle No')
+      }
+      if (String(oldBuiltySnapshot?.driverId || '') !== String(updatedBuilty?.driverId || '')) {
+        changedFields.push('Driver')
+      }
+      if (
+        Number(oldBuiltySnapshot?.transportRateAmount || 0) !==
+          Number(updatedBuilty?.transportRateAmount || 0) ||
+        String(oldBuiltySnapshot?.transportRateType || '') !==
+          String(updatedBuilty?.transportRateType || '') ||
+        Number(oldBuiltySnapshot?.fareAmount || 0) !== Number(updatedBuilty?.fareAmount || 0)
+      ) {
+        changedFields.push('Rate / Bhada')
+      }
+      if (
+        Number(oldBuiltySnapshot?.advanceAmount || 0) !==
+        Number(updatedBuilty?.advanceAmount || 0)
+      ) {
+        changedFields.push('Advance')
+      }
+      if (
+        Number(oldBuiltySnapshot?.grossWeight || 0) !== Number(updatedBuilty?.grossWeight || 0) ||
+        Number(oldBuiltySnapshot?.tareWeight || 0) !== Number(updatedBuilty?.tareWeight || 0) ||
+        Number(oldBuiltySnapshot?.loadingLoadedWeight || 0) !==
+          Number(updatedBuilty?.loadingLoadedWeight || 0) ||
+        Number(oldBuiltySnapshot?.loadingEmptyWeight || 0) !==
+          Number(updatedBuilty?.loadingEmptyWeight || 0) ||
+        Number(oldBuiltySnapshot?.loadingMaterialWeight || 0) !==
+          Number(updatedBuilty?.loadingMaterialWeight || 0)
+      ) {
+        changedFields.push('Weight')
+      }
+      if (
+        String(oldBuiltySnapshot?.pickupLocation || '') !==
+          String(updatedBuilty?.pickupLocation || '') ||
+        String(oldBuiltySnapshot?.destinationLocation || '') !==
+          String(updatedBuilty?.destinationLocation || '')
+      ) {
+        changedFields.push('From / To')
+      }
+      if (
+        JSON.stringify(oldBuiltySnapshot?.products || []) !==
+        JSON.stringify(updatedBuilty?.products || [])
+      ) {
+        changedFields.push('Goods')
+      }
+
+      if (changedFields.length > 0) {
         const assignedDriver = targetDriverId
           ? await Driver.findById(targetDriverId).select('name contactNumber')
           : null
         await sendConsignmentLifecycleNotification({
-          stage: CONSIGNMENT_STAGES.VEHICLE_DRIVER_ASSIGNED,
+          stage: CONSIGNMENT_STAGES.BOOKING_UPDATED,
           builty: updatedBuilty,
           driver: assignedDriver,
+          extra: { changes: changedFields },
         })
-      })().catch((err) => {
-        console.error('Async WhatsApp updateBuilty assignment notification error:', err)
-      })
-    }
+      }
+    })().catch((err) => {
+      console.error('Async WhatsApp updateBuilty notification error:', err)
+    })
 
     if (req.user.role === 'worker') {
       notifySupervisorBuiltyCreatedByWorker(
@@ -1253,6 +1302,14 @@ exports.dispatchBuilty = async (req, res) => {
   try {
     if (!['superadmin', 'user', 'worker', 'driver'].includes(req.user.role)) {
       return res.status(403).json({ message: 'Access denied' })
+    }
+
+    if (typeof req.body?.data === 'string') {
+      try {
+        req.body = JSON.parse(req.body.data)
+      } catch (parseErr) {
+        return res.status(400).json({ message: 'Invalid dispatch payload format' })
+      }
     }
 
     const {
@@ -1442,6 +1499,14 @@ exports.dispatchBuilty = async (req, res) => {
       )
     }
 
+    const uploadedKataPauti = req.file
+      ? savePublicUpload(req.file, req, 'builty/kata-pauti')
+      : null
+    if (uploadedKataPauti?.url) {
+      builty.loadingKataPautiPath = uploadedKataPauti.relativePath
+      builty.loadingKataPautiUrl = `${uploadedKataPauti.baseUrl}/api/kp/${builty._id}`
+    }
+
     const updatedBuilty = await builty.save()
 
     if (['driver', 'worker'].includes(req.user.role)) {
@@ -1465,6 +1530,9 @@ exports.dispatchBuilty = async (req, res) => {
         stage: CONSIGNMENT_STAGES.LOADING_COMPLETED,
         builty: updatedBuilty,
         driver: assignedDriver,
+        extra: updatedBuilty.loadingKataPautiUrl
+          ? { kataPautiUrl: updatedBuilty.loadingKataPautiUrl }
+          : {},
       })
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.DISPATCHED,
@@ -1556,6 +1624,14 @@ exports.completeBuilty = async (req, res) => {
       return res.status(403).json({ message: 'Access denied' })
     }
 
+    if (typeof req.body?.data === 'string') {
+      try {
+        req.body = JSON.parse(req.body.data)
+      } catch (parseErr) {
+        return res.status(400).json({ message: 'Invalid complete payload format' })
+      }
+    }
+
     const {
       deliveryLoadedWeight,
       deliveryEmptyWeight,
@@ -1626,6 +1702,14 @@ exports.completeBuilty = async (req, res) => {
       $or: [{ builtyIds: builty._id }, { builtyId: builty._id }],
     })
 
+    const uploadedUnloadingKataPauti = req.file
+      ? savePublicUpload(req.file, req, 'builty/unloading-kata-pauti')
+      : null
+    if (uploadedUnloadingKataPauti?.url) {
+      builty.unloadingKataPautiPath = uploadedUnloadingKataPauti.relativePath
+      builty.unloadingKataPautiUrl = `${uploadedUnloadingKataPauti.baseUrl}/api/ukp/${builty._id}`
+    }
+
     const updatedBuilty = await builty.save()
 
     if (['driver', 'worker'].includes(req.user.role)) {
@@ -1645,6 +1729,9 @@ exports.completeBuilty = async (req, res) => {
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.UNLOADING_COMPLETED,
         builty: updatedBuilty,
+        extra: updatedBuilty.unloadingKataPautiUrl
+          ? { kataPautiUrl: updatedBuilty.unloadingKataPautiUrl }
+          : {},
       })
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.DELIVERED,
@@ -2600,3 +2687,46 @@ async function getExtendedTripDetails(trip, Builty) {
     currentBhattaDays,
   }
 }
+
+const sendPublicBuiltyFile = async (req, res, pathField, urlField, selfRoutePrefix) => {
+  try {
+    const fs = require('fs')
+    const path = require('path')
+    const builty = await Builty.findById(req.params.id).select(`${pathField} ${urlField}`)
+    if (!builty) {
+      return res.status(404).json({ message: 'Kata Pauti not found' })
+    }
+
+    let relPath = builty[pathField]
+    if (!relPath && builty[urlField]) {
+      try {
+        const parsed = new URL(builty[urlField], 'http://localhost')
+        if (parsed.pathname.startsWith('/uploads/')) {
+          relPath = parsed.pathname
+        }
+      } catch (_) {}
+    }
+
+    if (relPath) {
+      const cleanRel = relPath.replace(/^\/+/, '').replace(/\.\./g, '')
+      const physicalPath = path.join(process.cwd(), 'public', cleanRel)
+      if (fs.existsSync(physicalPath)) {
+        return res.sendFile(physicalPath)
+      }
+    }
+
+    if (builty[urlField] && !builty[urlField].includes(`${selfRoutePrefix}${builty._id}`)) {
+      return res.redirect(builty[urlField])
+    }
+
+    return res.status(404).json({ message: 'Kata Pauti file not found' })
+  } catch (error) {
+    return res.status(500).json({ message: 'Error retrieving Kata Pauti', error: error.message })
+  }
+}
+
+exports.getPublicKataPauti = (req, res) =>
+  sendPublicBuiltyFile(req, res, 'loadingKataPautiPath', 'loadingKataPautiUrl', '/api/kp/')
+
+exports.getPublicUnloadingKataPauti = (req, res) =>
+  sendPublicBuiltyFile(req, res, 'unloadingKataPautiPath', 'unloadingKataPautiUrl', '/api/ukp/')

@@ -65,6 +65,10 @@ const tireSchema = new mongoose.Schema(
   paymentMode:{
     type:String,
     required:[true, "Enter the Mode Of Payment."]
+  },
+  isMounted:{
+    type:Boolean,
+    default:true
   }
   },
 

@@ -1,8 +1,12 @@
 const { default: mongoose } = require("mongoose");
 const Company = require("../model/companyModel");
+const CompanySettings = require("../model/companySettingsModel");
 const DigitalSignature = require("../model/digitalSignatureModel");
 const { compressImage } = require("../utils/helperFunctions");
 const { logAction } = require("../utils/logger");
+const { savePublicUpload } = require("../utils/publicUpload");
+const fs = require("fs");
+const path = require("path");
 
 
 exports.createCompany = async (req, res) => {
@@ -339,5 +343,136 @@ exports.getCompanyDigitalSignature = async (req, res) => {
         return res.status(200).json(signature);
     } catch (error) {
         return res.status(500).json({ message: "Error fetching digital signature" + error.message });
+    }
+};
+
+function resolveLogoSupervisorId(req) {
+    const role = req.user?.role;
+    if (role === "superadmin") {
+        return req.query?.supervisorId || req.body?.supervisorId || req.user?.id || req.user?._id;
+    }
+    if (role === "worker") {
+        return req.user?.supervisor;
+    }
+    return req.user?.id || req.user?._id;
+}
+
+function removePhysicalLogo(relPath) {
+    if (!relPath) return;
+    const cleanRel = String(relPath).replace(/^\/+/, "").replace(/\.\./g, "");
+    const physicalPath = path.join(process.cwd(), "public", cleanRel);
+    if (fs.existsSync(physicalPath)) {
+        fs.unlinkSync(physicalPath);
+    }
+}
+
+exports.getCompanyLogo = async (req, res) => {
+    try {
+        if (!["superadmin", "user", "worker"].includes(req.user.role)) {
+            return res.status(403).json({ message: "Access denied" });
+        }
+        const supervisorId = resolveLogoSupervisorId(req);
+        if (!supervisorId) {
+            return res.status(400).json({ message: "supervisorId is required" });
+        }
+
+        const settings = await CompanySettings.findOne({ supervisorId }).lean();
+        return res.status(200).json({
+            companyLogoUrl: settings?.companyLogoUrl || null,
+            companyLogoPath: settings?.companyLogoPath || null,
+            companyName: settings?.companyName || "",
+            address: settings?.address || "",
+            mobileNumber: settings?.mobileNumber || "",
+            gstNumber: settings?.gstNumber || "",
+            email: settings?.email || "",
+        });
+    } catch (error) {
+        return res.status(500).json({ message: "Error fetching company logo", error: error.message });
+    }
+};
+
+exports.upsertCompanyLogo = async (req, res) => {
+    try {
+        if (!["superadmin", "user"].includes(req.user.role)) {
+            return res.status(403).json({ message: "Access denied" });
+        }
+        const supervisorId = resolveLogoSupervisorId(req);
+        if (!supervisorId) {
+            return res.status(400).json({ message: "supervisorId is required" });
+        }
+        if (req.file && !req.file.mimetype?.startsWith("image/")) {
+            return res.status(400).json({ message: "Only image files are allowed for company logo" });
+        }
+
+        const existing = await CompanySettings.findOne({ supervisorId });
+        const updateFields = {};
+
+        if (req.body?.companyName !== undefined) updateFields.companyName = String(req.body.companyName || "").trim();
+        if (req.body?.address !== undefined) updateFields.address = String(req.body.address || "").trim();
+        if (req.body?.mobileNumber !== undefined) updateFields.mobileNumber = String(req.body.mobileNumber || "").trim();
+        if (req.body?.gstNumber !== undefined) updateFields.gstNumber = String(req.body.gstNumber || "").trim();
+        if (req.body?.email !== undefined) updateFields.email = String(req.body.email || "").trim();
+
+        if (req.file) {
+            if (existing?.companyLogoPath) {
+                removePhysicalLogo(existing.companyLogoPath);
+            }
+            const uploaded = savePublicUpload(req.file, req, "company-logo");
+            updateFields.companyLogoUrl = uploaded.url;
+            updateFields.companyLogoPath = uploaded.relativePath;
+        }
+
+        if (Object.keys(updateFields).length === 0) {
+            return res.status(400).json({ message: "Please provide company details or a logo image to save" });
+        }
+
+        const settings = await CompanySettings.findOneAndUpdate(
+            { supervisorId },
+            { $set: updateFields },
+            { new: true, upsert: true }
+        );
+
+        return res.status(200).json({
+            message: "Company settings updated successfully",
+            companyLogoUrl: settings.companyLogoUrl || null,
+            companyLogoPath: settings.companyLogoPath || null,
+            companyName: settings.companyName || "",
+            address: settings.address || "",
+            mobileNumber: settings.mobileNumber || "",
+            gstNumber: settings.gstNumber || "",
+            email: settings.email || "",
+        });
+    } catch (error) {
+        return res.status(500).json({ message: "Error saving company settings", error: error.message });
+    }
+};
+
+exports.deleteCompanyLogo = async (req, res) => {
+    try {
+        if (!["superadmin", "user"].includes(req.user.role)) {
+            return res.status(403).json({ message: "Access denied" });
+        }
+        const supervisorId = resolveLogoSupervisorId(req);
+        if (!supervisorId) {
+            return res.status(400).json({ message: "supervisorId is required" });
+        }
+
+        const existing = await CompanySettings.findOne({ supervisorId });
+        if (existing?.companyLogoPath) {
+            removePhysicalLogo(existing.companyLogoPath);
+        }
+        if (existing) {
+            existing.companyLogoUrl = null;
+            existing.companyLogoPath = null;
+            await existing.save();
+        }
+
+        return res.status(200).json({
+            message: "Company logo removed successfully",
+            companyLogoUrl: null,
+            companyLogoPath: null,
+        });
+    } catch (error) {
+        return res.status(500).json({ message: "Error removing company logo", error: error.message });
     }
 };

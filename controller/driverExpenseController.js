@@ -586,7 +586,7 @@ exports.getAllExpense = async (req, res) => {
     } else if (req.user.role === 'driver') {
       const driverId = req.user.id
       const query = await buildQuery({ driverId })
-      return await sendResult(query, 'amount description createdAt ', false)
+      return await sendResult(query)
     } else {
       return res.status(403).json({ success: false, message: 'Unauthorized access' })
     }

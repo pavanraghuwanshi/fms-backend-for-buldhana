@@ -9,31 +9,24 @@ const { logAction } = require("../utils/logger");
 
 exports.addTire = async (req, res) => {
      try {
-          if (req.user.role !== "driver" && req.user.role !== "user" && req.user.role !== "superadmin" && req.user.role !== "worker") return res.status(403).json({ success: false, message: "Unauthorized access" });
+          if (!req.user) return res.status(403).json({ success: false, message: "Unauthorized access" });
           const { vehicleId, position, tyreSerialNumber, brandName, tyreStatus, installationDate, vendorName, location, lat, long, tyreSize, amount, paymentMode } = req.body;
           if (!vehicleId) return res.status(400).json({ message: "Vehicle ID is required" });
 
           let driver = null;
           let vehicle = null;
           if (req.user.role === "driver") {
-          driver = await Driver.findById(req.user.id).select("deviceId currentTripId").lean();
+               driver = await Driver.findById(req.user.id).select("deviceId currentTripId").lean();
 
-          if (!driver || !driver.deviceId || String(driver.deviceId) !== String(vehicleId)) {
-          return res.status(400).json({
-               message: "Vehicle not assigned to this driver",
-          });
-          }
+               if (!driver || !driver.deviceId || String(driver.deviceId) !== String(vehicleId)) {
+                    return res.status(400).json({
+                         message: "Vehicle not assigned to this driver",
+                    });
+               }
           } else {
-          driver = await Driver.findOne({ deviceId: vehicleId })
-          .select("currentTripId deviceId")
-          .lean();
-
-          if (!driver) {
-          return res.status(400).json({
-               success: false,
-               message: "No driver assigned to this vehicle",
-          });
-          }
+               driver = await Driver.findOne({ deviceId: vehicleId })
+                    .select("currentTripId deviceId")
+                    .lean();
           }
 
           vehicle = await VehicleMaster.findById(vehicleId)
@@ -53,7 +46,7 @@ exports.addTire = async (req, res) => {
           }
 
           const expense = new Vehicleexpense({
-               driverId: req.user.role === "driver" ? req.user.id : driver._id,
+               driverId: req.user.role === "driver" ? req.user.id : (driver?._id || req.body.driverId || req.user.id),
                deviceId: vehicleId,
                vehicleName: vehicle.vehicleNumber || "Unknown",
                amount,
@@ -68,6 +61,18 @@ exports.addTire = async (req, res) => {
                long: long ? long : null,
           });
           await expense.save();
+
+          if (position) {
+               const escapedPosition = String(position).trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+               await Tire.updateMany(
+                    {
+                         vehicleId,
+                         position: { $regex: `^${escapedPosition}$`, $options: "i" },
+                         isMounted: { $ne: false },
+                    },
+                    { $set: { isMounted: false } }
+               );
+          }
 
           const tire = new Tire({
                vehicleId,
@@ -86,10 +91,11 @@ exports.addTire = async (req, res) => {
                billImg: billImgId,
                amount,
                paymentMode,
+               isMounted: true,
           });
           await tire.save();
 
-          if (driver.currentTripId) await Trip.findByIdAndUpdate(driver.currentTripId, { $inc: { spentAmount: amount } });
+          if (driver?.currentTripId) await Trip.findByIdAndUpdate(driver.currentTripId, { $inc: { spentAmount: amount } });
 
           try {
             await logAction({
@@ -136,26 +142,51 @@ exports.addTire = async (req, res) => {
 exports.getAllTires = async (req, res) => {
      try {
           let tires = [];
+          const { vehicleId: requestedVehicleId } = req.query;
 
           if (req.user.role === "superadmin") {
-               tires = await Tire.find().select("-__v").sort({ createdAt: -1 });
+               const tireQuery = requestedVehicleId ? { vehicleId: requestedVehicleId } : {};
+               tires = await Tire.find(tireQuery).select("-__v").sort({ createdAt: -1 });
 
-          } else if (req.user.role === "user" || req.user.role === "worker") {
-               const drivers = await Driver.find({ supervisor: req.user.role === 'worker' ? req.user.supervisor : req.user.id }).select("deviceId");
+          } else if (
+               req.user.role === "user" ||
+               req.user.role === "worker" ||
+               req.user.role === "school"
+          ) {
+               const supervisorId =
+                    req.user.role === "worker" ? req.user.supervisor : req.user.id;
+               const supervisorModelMap = {
+                    school: "School",
+                    branch: "Branch",
+                    branchGroup: "BranchGroup",
+               };
 
-               if (drivers.length === 0) {
-                    return res.status(200).json([]);
+               const vehicleQuery = { supervisorId };
+               const resolvedRoleType =
+                    req.user.role === "school" ? "school" : req.user.roleType;
+               if (supervisorModelMap[resolvedRoleType]) {
+                    vehicleQuery.supervisorModel = supervisorModelMap[resolvedRoleType];
                }
 
-               const deviceIds = drivers
-                    .filter((d) => d.deviceId)
-                    .map((d) => d.deviceId);
+               const vehicles = await VehicleMaster.find(vehicleQuery).select("_id").lean();
+               let vehicleIds = vehicles.map((v) => v._id);
 
-               const vehicles = await VehicleMaster.find({
-                    deviceId: { $in: deviceIds },
-               }).select("_id");
+               if (vehicleIds.length === 0) {
+                    const drivers = await Driver.find({ supervisor: supervisorId })
+                         .select("deviceId")
+                         .lean();
+                    vehicleIds = drivers.filter((d) => d.deviceId).map((d) => d.deviceId);
+               }
 
-               const vehicleIds = vehicles.map((v) => v._id);
+               if (requestedVehicleId) {
+                    vehicleIds = vehicleIds.filter(
+                         (id) => String(id) === String(requestedVehicleId)
+                    );
+               }
+
+               if (vehicleIds.length === 0) {
+                    return res.status(200).json([]);
+               }
 
                tires = await Tire.find({ vehicleId: { $in: vehicleIds } })
                     .select("-__v")
@@ -215,18 +246,36 @@ exports.getAllTires = async (req, res) => {
                };
           });
 
-          const enrichedTires = tires.map((tire) => ({
-               ...tire.toObject(),
-               vehicleId: {
-                    _id: tire.vehicleId,
-                    vehicleNumber:
-                         vehicleMap[tire.vehicleId?.toString()]?.vehicleNumber || null,
-                    make:
-                         vehicleMap[tire.vehicleId?.toString()]?.make || null,
-                    deviceId:
-                         vehicleMap[tire.vehicleId?.toString()]?.deviceId || null,
-               },
-          }));
+          const mountedPositions = new Set();
+
+          const enrichedTires = tires.map((tire) => {
+               const posKey = tire.position
+                    ? `${tire.vehicleId?.toString() || ""}:${tire.position.trim().toUpperCase()}`
+                    : null;
+
+               let isCurrentlyMounted = tire.isMounted !== false;
+               if (isCurrentlyMounted && posKey) {
+                    if (mountedPositions.has(posKey)) {
+                         isCurrentlyMounted = false;
+                    } else {
+                         mountedPositions.add(posKey);
+                    }
+               }
+
+               return {
+                    ...tire.toObject(),
+                    isMounted: isCurrentlyMounted,
+                    vehicleId: {
+                         _id: tire.vehicleId,
+                         vehicleNumber:
+                              vehicleMap[tire.vehicleId?.toString()]?.vehicleNumber || null,
+                         make:
+                              vehicleMap[tire.vehicleId?.toString()]?.make || null,
+                         deviceId:
+                              vehicleMap[tire.vehicleId?.toString()]?.deviceId || null,
+                    },
+               };
+          });
 
           return res.status(200).json(enrichedTires);
      } catch (error) {
@@ -259,6 +308,7 @@ exports.updateTire = async (req, res) => {
                tyreSize,
                amount,
                paymentMode,
+               isMounted,
           } = req.body;
 
           const tire = await Tire.findById(req.params.id);
@@ -304,6 +354,9 @@ exports.updateTire = async (req, res) => {
                ...(billImgId && { billImg: billImgId }),
                ...(amount && { amount }),
                ...(paymentMode && { paymentMode }),
+               ...(isMounted !== undefined && {
+                    isMounted: isMounted === true || isMounted === "true",
+               }),
           };
 
           const existingTire = await Tire.findByIdAndUpdate(req.params.id, updateData, {
@@ -526,7 +579,7 @@ exports.getTiresByVehicleId = async (req, res) => {
                }
           }
 
-          const tires = await Tire.find({ vehicleId })
+          const tires = await Tire.find({ vehicleId, isMounted: { $ne: false } })
                .select("-__v")
                .sort({ createdAt: -1 });
 
@@ -534,7 +587,17 @@ exports.getTiresByVehicleId = async (req, res) => {
                return res.status(200).json([]);
           }
 
-          const formattedTires = tires.map((item) => ({
+          // Keep only the latest mounted tyre per position (handles legacy records without isMounted)
+          const seenPositions = new Set();
+          const mountedTires = tires.filter((item) => {
+               const posKey = item.position ? item.position.trim().toUpperCase() : null;
+               if (!posKey) return true;
+               if (seenPositions.has(posKey)) return false;
+               seenPositions.add(posKey);
+               return true;
+          });
+
+          const formattedTires = mountedTires.map((item) => ({
                _id: item._id,
                vehicleName: vehicle.vehicleNumber || null,
                make: vehicle.make || null,
@@ -553,6 +616,7 @@ exports.getTiresByVehicleId = async (req, res) => {
                billImg: item.billImg,
                amount: item.amount,
                paymentMode: item.paymentMode,
+               isMounted: item.isMounted !== false,
                createdAt: item.createdAt,
                updatedAt: item.updatedAt,
           }));
