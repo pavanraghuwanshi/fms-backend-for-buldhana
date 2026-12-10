@@ -2,6 +2,7 @@ const { maintenanceDB, credenceDB } = require("./database/database");
 
 const express = require("express");
 const router = require("./routes/routes");
+const builtyController = require("./controller/builtyController");
 const cors = require("cors");
 require("dotenv").config();
 const compression = require('compression');
@@ -22,6 +23,8 @@ PORT = process.env.PORT || 5000;
 app.use(cors({ origin: "*", }));
 
 app.use("/api", router);
+app.get("/kp/:id", builtyController.getPublicKataPauti);
+app.get("/ukp/:id", builtyController.getPublicUnloadingKataPauti);
 
 
 app.get('/', (req, res) => {

@@ -258,12 +258,13 @@ exports.getWhatsAppAccess = async (req, res) => {
 
 /**
  * GET /api/whatsapp/config
- * Superadmin only: pass ?supervisorId=...&supervisorModel=... (or omit for all configs).
+ * Superadmin: pass ?supervisorId=...&supervisorModel=... (or omit for all configs).
+ * User (School/Branch/BranchGroup): returns their own config ONLY if superadmin granted WhatsApp access.
  */
 exports.getWhatsAppConfig = async (req, res) => {
   try {
-    if (req.user.role !== "superadmin") {
-      return res.status(403).json({ message: "Only superadmin can view WhatsApp configuration" });
+    if (!["superadmin", "user"].includes(req.user.role)) {
+      return res.status(403).json({ message: "Access denied" });
     }
 
     if (req.user.role === "superadmin" && !req.query.supervisorId) {
@@ -281,6 +282,12 @@ exports.getWhatsAppConfig = async (req, res) => {
     }
 
     const doc = await WhatsAppConfig.findOne({ supervisorId, supervisorModel });
+    if (req.user.role !== "superadmin" && (!doc || !doc.isActive)) {
+      return res.status(403).json({
+        message: "WhatsApp access has not been granted by superadmin for this account",
+      });
+    }
+
     return res.status(200).json({
       config: serializeConfig(doc),
     });
@@ -294,12 +301,13 @@ exports.getWhatsAppConfig = async (req, res) => {
 
 /**
  * PUT /api/whatsapp/config
- * Superadmin only: grant/revoke WhatsApp access and configure any School/Branch/BranchGroup.
+ * Superadmin can grant/revoke access and configure any School/Branch/BranchGroup.
+ * User (School/Branch/BranchGroup) can configure their own credentials/templates ONLY if superadmin granted access.
  */
 exports.upsertWhatsAppConfig = async (req, res) => {
   try {
-    if (req.user.role !== "superadmin") {
-      return res.status(403).json({ message: "Only superadmin can configure or grant WhatsApp access" });
+    if (!["superadmin", "user"].includes(req.user.role)) {
+      return res.status(403).json({ message: "Access denied" });
     }
 
     const { supervisorId, supervisorModel } = resolveTargetAccount(req, req.body);
@@ -321,9 +329,20 @@ exports.upsertWhatsAppConfig = async (req, res) => {
     } = req.body;
 
     const existing = await WhatsAppConfig.findOne({ supervisorId, supervisorModel });
+    if (req.user.role !== "superadmin" && (!existing || !existing.isActive)) {
+      return res.status(403).json({
+        message: "WhatsApp access has not been granted by superadmin for this account",
+      });
+    }
+
     const envConfig = getConfig();
     const hasEnvCredentials = Boolean(envConfig.phoneNumberId && envConfig.accessToken);
-    const nextIsActive = isActive !== undefined ? Boolean(isActive) : existing?.isActive ?? true;
+    const nextIsActive =
+      req.user.role === "superadmin"
+        ? isActive !== undefined
+          ? Boolean(isActive)
+          : existing?.isActive ?? true
+        : existing.isActive;
 
     const trimmedPhoneNumberId =
       phoneNumberId !== undefined ? String(phoneNumberId).trim() : existing?.phoneNumberId || "";
