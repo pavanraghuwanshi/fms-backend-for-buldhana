@@ -115,5 +115,7 @@ router.use("/assignment-history", assignmentHistoryRoute);
 const builtyController = require("../controller/builtyController");
 router.get("/kp/:id", builtyController.getPublicKataPauti);
 router.get("/ukp/:id", builtyController.getPublicUnloadingKataPauti);
+router.get("/track/:id", builtyController.getPublicBuiltyTracking);
+router.get("/public-invoice/:id", builtyController.getPublicBuiltyInvoice);
 
 module.exports = router;

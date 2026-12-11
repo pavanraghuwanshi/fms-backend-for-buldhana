@@ -187,10 +187,12 @@ function formatProductsBullets(builty) {
   if (Array.isArray(builty?.products) && builty.products.length > 0) {
     return builty.products
       .map((p) => {
-        const qty = p.quantity ?? ''
+        const hasQty =
+          p.quantity !== '' && p.quantity !== null && p.quantity !== undefined && Number(p.quantity) !== 0
         const unit = p.unit ? ` ${p.unit}` : ''
+        const qtyPart = hasQty ? `: ${p.quantity}${unit}` : ''
         const bags = p.totalBags ? ` (${p.totalBags} Bags)` : ''
-        return `• ${p.productName || 'Item'}: ${qty}${unit}${bags}`.trim()
+        return `• ${p.productName || 'Item'}${qtyPart}${bags}`.trim()
       })
       .join('\n')
   }
@@ -201,10 +203,12 @@ function formatProductsSummary(builty) {
   if (Array.isArray(builty?.products) && builty.products.length > 0) {
     return builty.products
       .map((p) => {
-        const qty = p.quantity ?? ''
+        const hasQty =
+          p.quantity !== '' && p.quantity !== null && p.quantity !== undefined && Number(p.quantity) !== 0
         const unit = p.unit ? ` ${p.unit}` : ''
+        const qtyPart = hasQty ? `: ${p.quantity}${unit}` : ''
         const bags = p.totalBags ? ` (${p.totalBags} bags)` : ''
-        return `${p.productName || 'Item'}: ${qty}${unit}${bags}`.trim()
+        return `${p.productName || 'Item'}${qtyPart}${bags}`.trim()
       })
       .join(', ')
   }
@@ -396,6 +400,23 @@ function computeBhada(builty = {}) {
   return rate
 }
 
+function buildPublicTrackingLink(builty = {}, extra = {}) {
+  if (extra.trackingLink && String(extra.trackingLink).trim()) {
+    return String(extra.trackingLink).trim()
+  }
+  const id = builty?._id || builty?.id
+  if (!id) return null
+  const rawBase =
+    extra.frontendBaseUrl ||
+    process.env.FRONTEND_URL ||
+    process.env.PUBLIC_FRONTEND_URL ||
+    process.env.CLIENT_URL ||
+    ''
+  const base = String(rawBase).trim().replace(/\/+$/, '')
+  if (!base) return null
+  return `${base}/#/track/${id}`
+}
+
 function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
   const tpNo = builty.tpNo || extra.lrNumber || 'N/A'
   const vehicleNumber = builty.vehicleNumber || extra.vehicleNumber || 'N/A'
@@ -404,11 +425,23 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
   const pickup = builty.pickupLocation || extra.pickupLocation || 'N/A'
   const destination = builty.destinationLocation || extra.destinationLocation || 'N/A'
   const productsSummary = formatProductsSummary(builty)
-  const packages = builty.numberOfBags ?? extra.packages ?? 'N/A'
-  const loadedQty =
-    builty.loadingMaterialWeight ?? builty.netWeight ?? extra.loadedQuantity ?? 'N/A'
+  const productBagsSum = Array.isArray(builty?.products)
+    ? builty.products.reduce((sum, p) => sum + (Number(p?.totalBags) || 0), 0)
+    : 0
+  const packages =
+    Number(builty.numberOfBags) > 0
+      ? Number(builty.numberOfBags)
+      : productBagsSum > 0
+        ? productBagsSum
+        : (extra.packages ?? 'N/A')
+  const rawLoadedQty = builty.loadingMaterialWeight ?? builty.netWeight ?? extra.loadedQuantity
+  const loadedQtyFormatted =
+    rawLoadedQty !== undefined && rawLoadedQty !== null && !Number.isNaN(Number(rawLoadedQty))
+      ? formatKgToQtl(rawLoadedQty)
+      : rawLoadedQty || 'N/A'
 
   const recipientName = extra.recipientName || 'User'
+  const trackingLink = buildPublicTrackingLink(builty, extra)
 
   switch (stage) {
     case CONSIGNMENT_STAGES.BOOKING_CREATED: {
@@ -434,6 +467,7 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `*Bhada (Freight Rate):* ${formatCurrencyIN(bhada)}`,
         ``,
         `🕒 *Created On:* ${formatLongDateTime(builty.createdAt || new Date())}`,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
         `━━━━━━━━━━━━━━━━━━`,
         ``,
         `Your consignment is now registered in our system.`,
@@ -441,7 +475,9 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `This is an automated notification from *FMS (Fleet Management System)*.`,
         ``,
         `Thank you for choosing our services.`,
-      ].join('\n')
+      ]
+        .filter((line) => line !== null)
+        .join('\n')
     }
 
     case CONSIGNMENT_STAGES.BOOKING_UPDATED: {
@@ -474,12 +510,15 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `*Bhada (Freight Rate):* ${formatCurrencyIN(bhada)}`,
         ``,
         `🕒 *Updated On:* ${formatLongDateTime(new Date())}`,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
         `━━━━━━━━━━━━━━━━━━`,
         ``,
         `This is an automated notification from *FMS (Fleet Management System)*.`,
         ``,
         `Thank you for choosing our services.`,
-      ].join('\n')
+      ]
+        .filter((line) => line !== null)
+        .join('\n')
     }
 
     case CONSIGNMENT_STAGES.VEHICLE_DRIVER_ASSIGNED:
@@ -489,7 +528,10 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `Vehicle No: *${vehicleNumber}*`,
         `Driver: ${driverName} (${driverPhone})`,
         `Expected Loading Date: ${formatDateTime(extra.expectedLoadingDate || builty.date)}`,
-      ].join('\n')
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
 
     case CONSIGNMENT_STAGES.LOADING_COMPLETED: {
       const productsBullets = formatProductsBullets(builty)
@@ -502,12 +544,13 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         ``,
         `📊 *LOADING DETAILS*`,
         ``,
-        `*Loaded Quantity:* ${formatNumberIN(loadedQty)}`,
+        `*Loaded Quantity:* ${loadedQtyFormatted}`,
         `*Packages / Bags:* ${formatNumberIN(packages)}`,
         ``,
         `*Goods Details:*`,
         productsBullets,
         kataPautiUrl ? `\n📄 *Kata Pauti:* ${kataPautiUrl}` : null,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
         ``,
         `Thank you.`,
       ]
@@ -532,6 +575,7 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         extra.estimatedDeliveryDate
           ? `📅 *Est. Delivery:* ${formatDateTime(extra.estimatedDeliveryDate)}`
           : null,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
         ``,
         `Thank you.`,
       ]
@@ -547,6 +591,7 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `Vehicle No: ${vehicleNumber}`,
         builty.fareAmount ? `Freight Amount: Rs. ${builty.fareAmount}` : null,
         `Route: ${pickup} -> ${destination}`,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
       ]
         .filter(Boolean)
         .join('\n')
@@ -557,7 +602,7 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `Consignment / TP No: *${tpNo}*`,
         `Vehicle No: ${vehicleNumber}`,
         extra.currentLocation ? `Current Location: ${extra.currentLocation}` : null,
-        extra.trackingLink ? `Tracking Link: ${extra.trackingLink}` : null,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
         extra.delayRemark ? `Update / Delay Remark: ${extra.delayRemark}` : null,
       ]
         .filter(Boolean)
@@ -570,7 +615,10 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `Vehicle No: ${vehicleNumber}`,
         `Destination: ${destination}`,
         `Arrival Time: ${formatDateTime(extra.arrivalTime || new Date())}`,
-      ].join('\n')
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
+      ]
+        .filter(Boolean)
+        .join('\n')
 
     case CONSIGNMENT_STAGES.UNLOADING_COMPLETED: {
       const receivedQty =
@@ -594,6 +642,7 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
         `Received Quantity: ${receivedQty}`,
         `Remarks: ${remarks}`,
         unloadingKataPautiUrl ? `📄 *Kata Pauti:* ${unloadingKataPautiUrl}` : null,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
       ]
         .filter((line) => line !== null)
         .join('\n')
@@ -609,6 +658,8 @@ function buildStageMessage(stage, { builty = {}, driver = null, extra = {} }) {
           ? `Receiver: ${extra.receiverName || builty.consigneeName}`
           : null,
         extra.podUrl ? `POD: ${extra.podUrl}` : null,
+        extra.invoiceUrl ? `🧾 *View Invoice / Summary:* ${extra.invoiceUrl}` : null,
+        trackingLink ? `🔗 *Track Live:* ${trackingLink}` : null,
       ]
         .filter(Boolean)
         .join('\n')

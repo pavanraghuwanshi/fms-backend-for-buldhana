@@ -592,6 +592,15 @@ exports.notifyConsignmentStage = async (req, res) => {
         estimatedDeliveryDate,
         currentLocation,
         trackingLink,
+        frontendBaseUrl:
+          req.headers?.origin ||
+          (() => {
+            try {
+              return req.headers?.referer ? new URL(req.headers.referer).origin : undefined;
+            } catch {
+              return undefined;
+            }
+          })(),
         delayRemark,
         arrivalTime,
         receivedQuantity,

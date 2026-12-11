@@ -3,6 +3,35 @@ const Builty = require('../model/builtyModel')
 const BuiltyCounter = require('../model/builtyCounterModel')
 const VehicleMaster = require('../model/maintenanceDevice.model')
 const Driver = require('../model/driverModel')
+const CompanySettings = require('../model/companySettingsModel')
+const WhatsAppMessageLog = require('../model/whatsappMessageLogModel')
+const Device = require('../model/deviceModel')
+const History = require('../model/credenceHistoryModel')
+
+const extractFrontendBaseUrl = (req) => {
+  if (req?.headers?.origin) return req.headers.origin
+  if (req?.headers?.referer) {
+    try {
+      return new URL(req.headers.referer).origin
+    } catch {
+      // ignore invalid referer
+    }
+  }
+  const envFrontend =
+    process.env.FRONTEND_URL ||
+    process.env.PUBLIC_FRONTEND_URL ||
+    process.env.CLIENT_URL ||
+    ''
+  if (String(envFrontend).trim()) {
+    return String(envFrontend).trim().replace(/\/+$/, '')
+  }
+  const host = req?.headers?.['x-forwarded-host'] || req?.get?.('host')
+  if (host) {
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https'
+    return `${proto}://${host}`
+  }
+  return undefined
+}
 const {
   notifyVendor,
   notifyDriverBuiltyAssignment,
@@ -493,6 +522,9 @@ exports.createBuilty = async (req, res) => {
         stage: CONSIGNMENT_STAGES.BOOKING_CREATED,
         builty,
         driver: assignedDriver,
+        extra: {
+          frontendBaseUrl: extractFrontendBaseUrl(req),
+        },
       })
     })().catch((err) => {
       console.error('Async WhatsApp createBuilty notification error:', err)
@@ -1234,7 +1266,10 @@ exports.updateBuilty = async (req, res) => {
           stage: CONSIGNMENT_STAGES.BOOKING_UPDATED,
           builty: updatedBuilty,
           driver: assignedDriver,
-          extra: { changes: changedFields },
+          extra: {
+            changes: changedFields,
+            frontendBaseUrl: extractFrontendBaseUrl(req),
+          },
         })
       }
     })().catch((err) => {
@@ -1530,14 +1565,20 @@ exports.dispatchBuilty = async (req, res) => {
         stage: CONSIGNMENT_STAGES.LOADING_COMPLETED,
         builty: updatedBuilty,
         driver: assignedDriver,
-        extra: updatedBuilty.loadingKataPautiUrl
-          ? { kataPautiUrl: updatedBuilty.loadingKataPautiUrl }
-          : {},
+        extra: {
+          frontendBaseUrl: extractFrontendBaseUrl(req),
+          ...(updatedBuilty.loadingKataPautiUrl
+            ? { kataPautiUrl: updatedBuilty.loadingKataPautiUrl }
+            : {}),
+        },
       })
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.DISPATCHED,
         builty: updatedBuilty,
         driver: assignedDriver,
+        extra: {
+          frontendBaseUrl: extractFrontendBaseUrl(req),
+        },
       })
     })().catch((err) => {
       console.error('Async WhatsApp dispatchBuilty notification error:', err)
@@ -1726,16 +1767,29 @@ exports.completeBuilty = async (req, res) => {
 
     // WhatsApp Consignment Lifecycle: Stage 8 (Unloading Completed) & Stage 9 (Delivered)
     ;(async () => {
+      const frontendBaseUrl = extractFrontendBaseUrl(req)
+      const isFromWeb = req.body?.fromWeb === true || req.body?.fromWeb === 'true'
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.UNLOADING_COMPLETED,
         builty: updatedBuilty,
-        extra: updatedBuilty.unloadingKataPautiUrl
-          ? { kataPautiUrl: updatedBuilty.unloadingKataPautiUrl }
-          : {},
+        extra: {
+          frontendBaseUrl,
+          ...(updatedBuilty.unloadingKataPautiUrl
+            ? { kataPautiUrl: updatedBuilty.unloadingKataPautiUrl }
+            : {}),
+        },
       })
+      const mobileInvoiceUrl =
+        !isFromWeb && frontendBaseUrl
+          ? `${frontendBaseUrl}/#/invoice/${updatedBuilty._id}`
+          : undefined
       await sendConsignmentLifecycleNotification({
         stage: CONSIGNMENT_STAGES.DELIVERED,
         builty: updatedBuilty,
+        extra: {
+          frontendBaseUrl,
+          ...(mobileInvoiceUrl ? { invoiceUrl: mobileInvoiceUrl } : {}),
+        },
       })
     })().catch((err) => {
       console.error('Async WhatsApp completeBuilty notification error:', err)
@@ -2730,3 +2784,594 @@ exports.getPublicKataPauti = (req, res) =>
 
 exports.getPublicUnloadingKataPauti = (req, res) =>
   sendPublicBuiltyFile(req, res, 'unloadingKataPautiPath', 'unloadingKataPautiUrl', '/api/ukp/')
+
+const escapeRegex = (val = '') => String(val).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const getPublicBaseUrl = (req) => {
+  const raw =
+    process.env.PUBLIC_BACKEND_URL ||
+    process.env.BACKEND_URL ||
+    process.env.API_URL ||
+    `${req.headers['x-forwarded-proto'] || req.protocol}://${
+      req.headers['x-forwarded-host'] || req.get('host')
+    }`
+  return String(raw || '').trim().replace(/\/+$/, '').replace(/\/api$/i, '')
+}
+
+const STAGE_LABELS = {
+  BOOKING_CREATED: 'Booking Created',
+  BOOKING_UPDATED: 'Booking Updated',
+  VEHICLE_DRIVER_ASSIGNED: 'Vehicle & Driver Assigned',
+  LOADING_COMPLETED: 'Loading Completed',
+  DISPATCHED: 'Dispatched (Vehicle Out)',
+  BILTY_LR_GENERATED: 'Bilty / LR Generated',
+  IN_TRANSIT: 'In Transit',
+  REACHED_DESTINATION: 'Reached Destination',
+  UNLOADING_COMPLETED: 'Unloading Completed',
+  DELIVERED: 'Delivered / Completed',
+}
+
+exports.getPublicBuiltyTracking = async (req, res) => {
+  try {
+    const rawId = decodeURIComponent(String(req.params.id || '').trim())
+    if (!rawId) {
+      return res.status(400).json({ message: 'Tracking ID or TP No is required' })
+    }
+
+    const selectFields = [
+      'tpNo',
+      'docNo',
+      'date',
+      'consignerName',
+      'consigneeName',
+      'pickupLocation',
+      'destinationLocation',
+      'pickupLocationId',
+      'destinationLocationId',
+      'vehicleOwnership',
+      'vehicleNumber',
+      'vehicleId',
+      'driverId',
+      'products',
+      'numberOfBags',
+      'bagType',
+      'netWeight',
+      'loadingEmptyWeight',
+      'loadingLoadedWeight',
+      'loadingMaterialWeight',
+      'deliveryLoadedWeight',
+      'deliveryEmptyWeight',
+      'deliveryMaterialWeight',
+      'loadingKataPautiUrl',
+      'loadingKataPautiPath',
+      'unloadingKataPautiUrl',
+      'unloadingKataPautiPath',
+      'status',
+      'deliveryStatus',
+      'isLessDelivered',
+      'dispatchDate',
+      'completedAt',
+      'cancelledAt',
+      'cancelReason',
+      'supervisorId',
+      'createdAt',
+      'updatedAt',
+    ].join(' ')
+
+    let builty = null
+    if (mongoose.Types.ObjectId.isValid(rawId) && String(new mongoose.Types.ObjectId(rawId)) === rawId) {
+      builty = await Builty.findById(rawId)
+        .select(selectFields)
+        .populate('driverId', 'name')
+        .populate('vehicleId', 'vehicleNumber make')
+        .populate('pickupLocationId', 'locationName latitude longitude')
+        .populate('destinationLocationId', 'locationName latitude longitude')
+        .lean()
+    }
+
+    if (!builty) {
+      builty = await Builty.findOne({
+        tpNo: new RegExp(`^${escapeRegex(rawId)}$`, 'i'),
+      })
+        .sort({ createdAt: -1 })
+        .select(selectFields)
+        .populate('driverId', 'name')
+        .populate('vehicleId', 'vehicleNumber make')
+        .populate('pickupLocationId', 'locationName latitude longitude')
+        .populate('destinationLocationId', 'locationName latitude longitude')
+        .lean()
+    }
+
+    if (!builty) {
+      return res.status(404).json({ message: 'Consignment not found for the given Tracking ID or TP No' })
+    }
+
+    const baseUrl = getPublicBaseUrl(req)
+
+    const [companySettings, whatsappLogs, deviceInfo] = await Promise.all([
+      builty.supervisorId
+        ? CompanySettings.findOne({ supervisorId: builty.supervisorId })
+            .select('companyName companyLogoUrl companyLogoPath address mobileNumber email')
+            .lean()
+            .catch(() => null)
+        : Promise.resolve(null),
+      WhatsAppMessageLog.find({ builtyId: builty._id, status: { $ne: 'failed' } })
+        .select('stage documentType status sentAt deliveredAt createdAt')
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+      builty.vehicleNumber
+        ? Device.findOne({ name: builty.vehicleNumber })
+            .select('name deviceId status speed lastUpdate')
+            .lean()
+            .catch(() => null)
+        : Promise.resolve(null),
+    ])
+
+    let lastGpsPosition = null
+    if (deviceInfo?.deviceId != null && !Number.isNaN(Number(deviceInfo.deviceId))) {
+      lastGpsPosition = await History.findOne({
+        deviceId: Number(deviceInfo.deviceId),
+        latitude: { $ne: null },
+        longitude: { $ne: null },
+      })
+        .sort({ fixTime: -1, createdAt: -1 })
+        .select('latitude longitude address speed fixTime deviceTime serverTime attributes.ignition attributes.motion')
+        .lean()
+        .catch(() => null)
+    }
+
+    let companyLogoPath = null
+    let companyLogoUrl = null
+    if (companySettings?.companyLogoPath) {
+      const cleanLogoPath = companySettings.companyLogoPath.startsWith('/')
+        ? companySettings.companyLogoPath
+        : `/${companySettings.companyLogoPath}`
+      companyLogoPath = cleanLogoPath
+      companyLogoUrl = `${baseUrl}${cleanLogoPath}`
+    } else if (companySettings?.companyLogoUrl) {
+      companyLogoUrl = companySettings.companyLogoUrl
+    }
+
+    const hasLoadingKP = Boolean(builty.loadingKataPautiUrl || builty.loadingKataPautiPath)
+    const hasUnloadingKP = Boolean(builty.unloadingKataPautiUrl || builty.unloadingKataPautiPath)
+
+    const loadingKataPautiPath = hasLoadingKP ? `/kp/${builty._id}` : null
+    const unloadingKataPautiPath = hasUnloadingKP ? `/ukp/${builty._id}` : null
+    const loadingKataPautiUrl = hasLoadingKP
+      ? `${baseUrl}/api/kp/${builty._id}`
+      : null
+    const unloadingKataPautiUrl = hasUnloadingKP
+      ? `${baseUrl}/api/ukp/${builty._id}`
+      : null
+
+    const hasLoadingWeight =
+      builty.loadingMaterialWeight !== null && builty.loadingMaterialWeight !== undefined
+    const hasUnloadingWeight =
+      builty.deliveryMaterialWeight !== null && builty.deliveryMaterialWeight !== undefined
+
+    const stageLogMap = {}
+    for (const log of whatsappLogs) {
+      if (log.stage && !stageLogMap[log.stage]) {
+        stageLogMap[log.stage] = log.sentAt || log.createdAt
+      }
+    }
+
+    const isCancelled = builty.status === 'Cancelled'
+    const isCompleted = builty.status === 'Completed'
+    const isDispatched = builty.status === 'Dispatched' || isCompleted || Boolean(builty.dispatchDate)
+    const isLoadingDone =
+      hasLoadingKP || isDispatched || Boolean(stageLogMap.LOADING_COMPLETED)
+    const isInTransit =
+      isDispatched && (isCompleted || Boolean(stageLogMap.IN_TRANSIT) || builty.status === 'Dispatched')
+
+    const steps = [
+      {
+        key: 'BOOKING_CREATED',
+        label: 'Booking Created',
+        completed: true,
+        current: !isCancelled && !isLoadingDone && !isDispatched && !isCompleted,
+        timestamp: builty.createdAt || builty.date || null,
+      },
+      {
+        key: 'LOADING_COMPLETED',
+        label: 'Loading Completed',
+        completed: isLoadingDone,
+        current: !isCancelled && isLoadingDone && !isDispatched && !isCompleted,
+        timestamp: stageLogMap.LOADING_COMPLETED || (isLoadingDone ? builty.dispatchDate || builty.updatedAt : null),
+      },
+      {
+        key: 'DISPATCHED',
+        label: 'Dispatched',
+        completed: isDispatched,
+        current: false,
+        timestamp: builty.dispatchDate || stageLogMap.DISPATCHED || null,
+      },
+      {
+        key: 'IN_TRANSIT',
+        label: 'In Transit',
+        completed: isCompleted || Boolean(stageLogMap.REACHED_DESTINATION) || hasUnloadingKP || hasUnloadingWeight,
+        current: !isCancelled && builty.status === 'Dispatched',
+        timestamp: stageLogMap.IN_TRANSIT || builty.dispatchDate || null,
+      },
+      {
+        key: 'DELIVERED',
+        label: isCompleted && builty.isLessDelivered ? 'Less Delivered' : 'Delivered / Completed',
+        completed: isCompleted,
+        current: !isCancelled && isCompleted,
+        timestamp: builty.completedAt || stageLogMap.DELIVERED || null,
+      },
+    ]
+
+    const pickupName =
+      builty.pickupLocation || builty.pickupLocationId?.locationName || 'Origin'
+    const destinationName =
+      builty.destinationLocation || builty.destinationLocationId?.locationName || 'Destination'
+
+    const timeline = []
+
+    if (isCancelled) {
+      timeline.push({
+        id: 'milestone-cancelled',
+        stage: 'CANCELLED',
+        title: 'Consignment Cancelled',
+        location: pickupName,
+        remark: builty.cancelReason || 'Consignment was cancelled',
+        timestamp: builty.cancelledAt || builty.updatedAt,
+        variant: 'danger',
+      })
+    }
+
+    if (isCompleted) {
+      timeline.push({
+        id: 'milestone-delivered',
+        stage: 'DELIVERED',
+        title: builty.isLessDelivered ? 'Completed (Less Delivered)' : 'Delivered / Completed',
+        location: destinationName,
+        remark: hasUnloadingWeight
+          ? `Unloaded weight recorded: ${(Number(builty.deliveryMaterialWeight) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Qtl`
+          : `Consignment marked as ${builty.deliveryStatus || 'Delivered'}`,
+        timestamp: builty.completedAt || builty.updatedAt,
+        variant: 'success',
+      })
+    }
+
+    if (isDispatched) {
+      timeline.push({
+        id: 'milestone-dispatched',
+        stage: 'DISPATCHED',
+        title: 'Dispatched (Vehicle Out)',
+        location: pickupName,
+        remark: `Vehicle ${builty.vehicleNumber} departed for ${destinationName}`,
+        timestamp: builty.dispatchDate || builty.updatedAt,
+        variant: 'primary',
+      })
+    }
+
+    if (isLoadingDone) {
+      timeline.push({
+        id: 'milestone-loading',
+        stage: 'LOADING_COMPLETED',
+        title: 'Loading Completed',
+        location: pickupName,
+        remark: hasLoadingWeight
+          ? `Loaded material weight: ${(Number(builty.loadingMaterialWeight) / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Qtl`
+          : 'Loading & weighment completed',
+        timestamp: stageLogMap.LOADING_COMPLETED || builty.dispatchDate || builty.updatedAt,
+        variant: 'info',
+      })
+    }
+
+    timeline.push({
+      id: 'milestone-created',
+      stage: 'BOOKING_CREATED',
+      title: 'Booking Created',
+      location: pickupName,
+      remark: `Consignment registered (TP No: ${builty.tpNo})`,
+      timestamp: builty.createdAt || builty.date,
+      variant: 'secondary',
+    })
+
+    const seenLogKeys = new Set()
+    for (const log of whatsappLogs) {
+      const stage = log.stage || ''
+      if (!stage) continue
+      const ts = log.sentAt || log.createdAt
+      const minuteBucket = ts ? Math.floor(new Date(ts).getTime() / 60000) : 0
+      const dedupeKey = `${stage}:${minuteBucket}`
+      if (seenLogKeys.has(dedupeKey)) continue
+      seenLogKeys.add(dedupeKey)
+
+      if (
+        stage === 'BOOKING_CREATED' ||
+        stage === 'LOADING_COMPLETED' ||
+        stage === 'DISPATCHED' ||
+        stage === 'DELIVERED'
+      ) {
+        continue
+      }
+
+      const stageLocation =
+        stage === 'REACHED_DESTINATION' || stage === 'UNLOADING_COMPLETED'
+          ? destinationName
+          : stage === 'IN_TRANSIT'
+            ? 'In Transit'
+            : pickupName
+
+      timeline.push({
+        id: `wa-${log._id}`,
+        stage,
+        title: log.documentType ? `${log.documentType} Shared` : STAGE_LABELS[stage] || stage,
+        location: stageLocation,
+        remark: 'Lifecycle status update recorded',
+        timestamp: ts,
+        variant: 'primary',
+      })
+    }
+
+    timeline.sort((a, b) => {
+      const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0
+      const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0
+      return tb - ta
+    })
+
+    const sanitizedProducts = Array.isArray(builty.products)
+      ? builty.products.map((p) => ({
+          productName: p.productName,
+          quantity: p.quantity,
+          unit: p.unit,
+          totalBags: p.totalBags,
+        }))
+      : []
+
+    return res.status(200).json({
+      trackingId: String(builty._id),
+      tpNo: builty.tpNo,
+      docNo: builty.docNo || null,
+      status: builty.status,
+      deliveryStatus: builty.deliveryStatus || null,
+      isLessDelivered: Boolean(builty.isLessDelivered),
+      bookingDate: builty.date || builty.createdAt,
+      dispatchDate: builty.dispatchDate || null,
+      completedAt: builty.completedAt || null,
+      cancelledAt: builty.cancelledAt || null,
+      cancelReason: builty.cancelReason || null,
+      lastUpdatedAt: timeline[0]?.timestamp || builty.updatedAt || builty.createdAt,
+      company: {
+        name: companySettings?.companyName || 'FMS Logistics',
+        logoUrl: companyLogoUrl,
+        logoPath: companyLogoPath,
+        address: companySettings?.address || '',
+        phone: companySettings?.mobileNumber || '',
+        email: companySettings?.email || '',
+      },
+      parties: {
+        consignerName: builty.consignerName || '',
+        consigneeName: builty.consigneeName || '',
+      },
+      route: {
+        pickupLocation: pickupName,
+        destinationLocation: destinationName,
+        pickupCoords:
+          builty.pickupLocationId?.latitude != null && builty.pickupLocationId?.longitude != null
+            ? {
+                lat: Number(builty.pickupLocationId.latitude),
+                lng: Number(builty.pickupLocationId.longitude),
+              }
+            : null,
+        destinationCoords:
+          builty.destinationLocationId?.latitude != null &&
+          builty.destinationLocationId?.longitude != null
+            ? {
+                lat: Number(builty.destinationLocationId.latitude),
+                lng: Number(builty.destinationLocationId.longitude),
+              }
+            : null,
+      },
+      vehicle: {
+        vehicleNumber: builty.vehicleNumber,
+        ownership: builty.vehicleOwnership,
+        make: builty.vehicleId?.make || null,
+      },
+      driver: {
+        name: builty.driverId?.name || null,
+      },
+      cargo: {
+        products: sanitizedProducts,
+        numberOfBags: builty.numberOfBags || 0,
+        bagType: builty.bagType || null,
+        loadingMaterialWeight: builty.loadingMaterialWeight ?? null,
+        deliveryMaterialWeight: builty.deliveryMaterialWeight ?? null,
+        netWeight: builty.netWeight || 0,
+      },
+      documents: {
+        loadingKataPautiUrl,
+        loadingKataPautiPath,
+        unloadingKataPautiUrl,
+        unloadingKataPautiPath,
+      },
+      telemetry:
+        deviceInfo || lastGpsPosition
+          ? {
+              status: deviceInfo?.status || null,
+              speed: lastGpsPosition?.speed ?? deviceInfo?.speed ?? null,
+              lastUpdate:
+                lastGpsPosition?.fixTime ||
+                lastGpsPosition?.deviceTime ||
+                lastGpsPosition?.serverTime ||
+                deviceInfo?.lastUpdate ||
+                null,
+              latitude:
+                lastGpsPosition?.latitude != null ? Number(lastGpsPosition.latitude) : null,
+              longitude:
+                lastGpsPosition?.longitude != null ? Number(lastGpsPosition.longitude) : null,
+              address: lastGpsPosition?.address || null,
+              ignition: lastGpsPosition?.attributes?.ignition ?? null,
+              motion: lastGpsPosition?.attributes?.motion ?? null,
+            }
+          : null,
+      steps,
+      timeline,
+    })
+  } catch (error) {
+    return res.status(500).json({
+      message: 'Error fetching consignment tracking details',
+      error: error.message,
+    })
+  }
+}
+
+exports.getPublicBuiltyInvoice = async (req, res) => {
+  try {
+    const rawId = decodeURIComponent(String(req.params.id || '').trim())
+    if (!rawId) {
+      return res.status(400).json({ message: 'Invoice / Builty ID is required' })
+    }
+
+    let builty = null
+    if (mongoose.Types.ObjectId.isValid(rawId) && String(new mongoose.Types.ObjectId(rawId)) === rawId) {
+      builty = await Builty.findById(rawId)
+        .populate('driverId', 'name')
+        .populate('vehicleId', 'vehicleName make model')
+        .lean()
+    }
+    if (!builty) {
+      const escaped = rawId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      builty = await Builty.findOne({ tpNo: { $regex: `^${escaped}$`, $options: 'i' } })
+        .sort({ createdAt: -1 })
+        .populate('driverId', 'name')
+        .populate('vehicleId', 'vehicleName make model')
+        .lean()
+    }
+
+    if (!builty) {
+      return res.status(404).json({ message: 'Builty / Invoice not found' })
+    }
+
+    const BuiltyInvoice = require('../model/builtyInvoiceModel')
+    const [companySettings, invoiceDoc] = await Promise.all([
+      builty.supervisorId
+        ? CompanySettings.findOne({ supervisorId: builty.supervisorId })
+            .select('companyName address mobileNumber email gstNumber companyLogoPath companyLogoUrl')
+            .lean()
+        : Promise.resolve(null),
+      BuiltyInvoice.findOne({ builtyId: builty._id }).lean(),
+    ])
+
+    const baseUrl = getPublicBaseUrl(req)
+    let logoPath = null
+    let logoUrl = null
+    if (companySettings?.companyLogoPath) {
+      const normalized = String(companySettings.companyLogoPath).startsWith('/')
+        ? companySettings.companyLogoPath
+        : `/${companySettings.companyLogoPath}`
+      logoPath = normalized.startsWith('/api/') ? normalized : `/api${normalized}`
+      logoUrl = `${baseUrl}${logoPath}`
+    } else if (companySettings?.companyLogoUrl) {
+      logoUrl = companySettings.companyLogoUrl
+    }
+
+    const invoicePdfPath = invoiceDoc?.invoicePdf?.filePath
+      ? (() => {
+          const p = String(invoiceDoc.invoicePdf.filePath).startsWith('/')
+            ? invoiceDoc.invoicePdf.filePath
+            : `/${invoiceDoc.invoicePdf.filePath}`
+          return p.startsWith('/api/') ? p : `/api${p}`
+        })()
+      : null
+
+    const rate = Number(builty.transportRateAmount ?? builty.fareAmount ?? 0)
+    const rateType = builty.transportRateType || 'fixed'
+    const weightKG =
+      builty.loadingMaterialWeight !== undefined && builty.loadingMaterialWeight !== null
+        ? Number(builty.loadingMaterialWeight)
+        : Number(builty.netWeight) || 0
+
+    let basicFreight = rate
+    if (rateType === 'per_quintal') {
+      basicFreight = rate * (weightKG / 100)
+    } else if (rateType === 'per_ton') {
+      basicFreight = rate * (weightKG / 1000)
+    }
+
+    const shortageDeduction = Number(builty.paymentCutAmount) || 0
+    const loadingCharge = Number(builty.loadingCharge) || 0
+    const loadKataCharge = Number(builty.loadKataCharge) || 0
+    const unLoadingCharge = Number(builty.unLoadingCharge) || 0
+    const unLoadKataCharge = Number(builty.unLoadKataCharge) || 0
+    const advanceAmount = Number(builty.advanceAmount) || 0
+    const computedTotal = Math.max(0, basicFreight - shortageDeduction)
+
+    const totalAmount =
+      invoiceDoc?.totalAmount !== undefined ? Number(invoiceDoc.totalAmount) : computedTotal
+    const paidAmount =
+      invoiceDoc?.paidAmount !== undefined ? Number(invoiceDoc.paidAmount) : advanceAmount
+    const pendingAmount =
+      invoiceDoc?.pendingAmount !== undefined
+        ? Number(invoiceDoc.pendingAmount)
+        : Math.max(0, totalAmount - paidAmount)
+    const paymentStatus = invoiceDoc?.paymentStatus || builty.paymentStatus || 'Pending'
+
+    const products = Array.isArray(builty.products)
+      ? builty.products.map((p) => ({
+          productName: p.productName || 'Goods',
+          quantity: p.quantity ?? 0,
+          unit: p.unit || '',
+          totalBags: p.totalBags || 0,
+        }))
+      : []
+
+    return res.status(200).json({
+      id: String(builty._id),
+      invoiceNo: invoiceDoc?.invoiceNo || builty.tpNo || 'N/A',
+      tpNo: builty.tpNo || 'N/A',
+      docNo: builty.docNo || '',
+      date: builty.date || builty.createdAt || null,
+      completedAt: builty.completedAt || null,
+      status: builty.status || 'Created',
+      deliveryStatus: builty.deliveryStatus || 'Delivered',
+      company: {
+        name: companySettings?.companyName || 'Fleet Management System',
+        address: companySettings?.address || '',
+        mobileNumber: companySettings?.mobileNumber || '',
+        email: companySettings?.email || '',
+        gstNumber: companySettings?.gstNumber || '',
+        logoPath,
+        logoUrl,
+      },
+      consignerName: builty.consignerName || 'N/A',
+      consigneeName: builty.consigneeName || 'N/A',
+      pickupLocation: builty.pickupLocation || 'N/A',
+      destinationLocation: builty.destinationLocation || 'N/A',
+      vehicleNumber: builty.vehicleNumber || 'N/A',
+      driverName: builty.driverId?.name || 'N/A',
+      products,
+      numberOfBags: builty.numberOfBags || 0,
+      loadingMaterialWeight: builty.loadingMaterialWeight ?? null,
+      deliveryMaterialWeight: builty.deliveryMaterialWeight ?? null,
+      charges: {
+        rate,
+        rateType,
+        basicFreight,
+        shortageDeduction,
+        loadingCharge,
+        loadKataCharge,
+        unLoadingCharge,
+        unLoadKataCharge,
+        advanceAmount,
+        totalAmount,
+        paidAmount,
+        pendingAmount,
+        paymentStatus,
+      },
+      invoicePdfPath,
+      invoicePdfUrl: invoicePdfPath ? `${baseUrl}${invoicePdfPath}` : null,
+    })
+  } catch (error) {
+    return res.status(500).json({
+      message: 'Error fetching invoice details',
+      error: error.message,
+    })
+  }
+}

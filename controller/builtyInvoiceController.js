@@ -8,6 +8,31 @@ const {
   sendConsignmentLifecycleNotification,
 } = require("../services/whatsappService");
 
+const extractFrontendBaseUrl = (req) => {
+  if (req?.headers?.origin) return req.headers.origin;
+  if (req?.headers?.referer) {
+    try {
+      return new URL(req.headers.referer).origin;
+    } catch {
+      // ignore invalid referer
+    }
+  }
+  const envFrontend =
+    process.env.FRONTEND_URL ||
+    process.env.PUBLIC_FRONTEND_URL ||
+    process.env.CLIENT_URL ||
+    "";
+  if (String(envFrontend).trim()) {
+    return String(envFrontend).trim().replace(/\/+$/, "");
+  }
+  const host = req?.headers?.["x-forwarded-host"] || req?.get?.("host");
+  if (host) {
+    const proto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+    return `${proto}://${host}`;
+  }
+  return undefined;
+};
+
 exports.createOrReplaceBuiltyInvoice = async (req, res) => {
   try {
     if (!["superadmin", "user", "worker"].includes(req.user.role)) {
@@ -178,13 +203,17 @@ exports.createOrReplaceBuiltyInvoice = async (req, res) => {
     builty.paymentStatus = builtyPaymentStatus;
     await builty.save();
 
-    // WhatsApp Consignment Lifecycle: Stage 5 (Bilty / LR Generated with PDF)
+    // WhatsApp Consignment Lifecycle: Stage 5 (Invoice / Bilty PDF)
     sendConsignmentLifecycleNotification({
       stage: CONSIGNMENT_STAGES.BILTY_LR_GENERATED,
       builty,
       pdfBuffer: req.file.buffer,
-      pdfFileName: `${builty.tpNo || "builty-invoice"}.pdf`,
-      extra: { lrNumber: invoice.invoiceNo || builty.tpNo },
+      pdfFileName: `Invoice_${builty.tpNo || "builty"}.pdf`,
+      extra: {
+        lrNumber: invoice.invoiceNo || builty.tpNo,
+        documentType: "Invoice",
+        frontendBaseUrl: extractFrontendBaseUrl(req),
+      },
     }).catch((err) => {
       console.error("Async WhatsApp Bilty/LR notification error:", err);
     });

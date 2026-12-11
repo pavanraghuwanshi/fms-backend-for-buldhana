@@ -25,6 +25,8 @@ app.use(cors({ origin: "*", }));
 app.use("/api", router);
 app.get("/kp/:id", builtyController.getPublicKataPauti);
 app.get("/ukp/:id", builtyController.getPublicUnloadingKataPauti);
+app.get("/track/:id", builtyController.getPublicBuiltyTracking);
+app.get("/public-invoice/:id", builtyController.getPublicBuiltyInvoice);
 
 
 app.get('/', (req, res) => {
@@ -34,6 +36,10 @@ app.get('/', (req, res) => {
 
 app.use(
   "/uploads",
+  express.static(path.join(process.cwd(), "public", "uploads"))
+);
+app.use(
+  "/api/uploads",
   express.static(path.join(process.cwd(), "public", "uploads"))
 );
 
